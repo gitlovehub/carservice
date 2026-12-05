@@ -43,6 +43,8 @@ export const shellNavigation: Record<ShellArea, ShellNavItem[]> = {
     { label: "Tổng quan", path: "/admin", icon: "dashboard", group: "Điều hành" },
     { label: "Lịch hẹn", path: "/admin/appointments", icon: "calendar", group: "Điều hành" },
     { label: "Phiếu sửa chữa", path: "/admin/repair-orders", icon: "clipboard", group: "Điều hành" },
+    { label: "Lịch sử nhân công", path: "/admin/workforce-history", icon: "history", group: "Điều hành" },
+    { label: "Lịch sử bảo dưỡng", path: "/admin/maintenance-history", icon: "history", group: "Điều hành" },
     { label: "Hoá đơn & thanh toán", path: "/admin/invoices", icon: "dollar", group: "Điều hành" },
     { label: "Duyệt ngoại lệ biên bản", path: "/admin/handover-exceptions", icon: "shield", group: "Điều hành" },
     { label: "Báo cáo", path: "/admin/reports", icon: "chart", group: "Điều hành" },

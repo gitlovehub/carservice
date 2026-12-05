@@ -10,7 +10,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 class EnsureIdempotency
 {
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, ?string $mode = null): Response
     {
         $key = trim((string) $request->header('Idempotency-Key'));
 
@@ -39,6 +39,10 @@ class EnsureIdempotency
             'created_at' => now(),
             'updated_at' => now(),
         ];
+
+        if ($mode === 'atomic') {
+            return $this->atomic($request, $next, $attributes, $record);
+        }
 
         try {
             DB::table('idempotency_keys')->insert($record);
@@ -84,6 +88,36 @@ class EnsureIdempotency
 
             throw $exception;
         }
+    }
+
+    private function atomic(Request $request, Closure $next, array $attributes, array $record): Response
+    {
+        return DB::transaction(function () use ($request, $next, $attributes, $record): Response {
+            $entries = DB::table('idempotency_keys');
+            $inserted = $entries->insertOrIgnore($record);
+            $existing = $entries->where($attributes)->lockForUpdate()->first();
+            abort_if($existing === null, 500);
+            abort_unless(hash_equals($existing->request_hash, $record['request_hash']), 409, 'Idempotency-Key đã được dùng cho request khác.');
+            if (! $inserted) {
+                abort_if($existing->response_status === null || $existing->response_body === null, 409, 'Request đang được xử lý.');
+
+                return response($existing->response_body, $existing->response_status, ['Content-Type' => 'application/json']);
+            }
+
+            $response = $next($request);
+            if (! $response->isSuccessful()) {
+                $entries->delete();
+
+                return $response;
+            }
+            $entries->update([
+                'response_status' => $response->getStatusCode(),
+                'response_body' => $response->getContent(),
+                'updated_at' => now(),
+            ]);
+
+            return $response;
+        }, 3);
     }
 
     private function requestPayload(Request $request): string

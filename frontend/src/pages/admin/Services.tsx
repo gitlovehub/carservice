@@ -8,6 +8,7 @@ import { useAdminQuery } from "./kit/useAdminQuery";
 import { useDebounced } from "./kit/useDebounced";
 import { CategoryDrawer, type CategoryFilter } from "./services/CategoryDrawer";
 import { ServiceDetailModal, ServiceFormModal } from "./services/ServiceModals";
+import { ServiceRequirementsModal } from "./TechnicianSpecialties";
 
 const PER_PAGE = 8;
 type StatusFilter = "" | "ACTIVE" | "INACTIVE";
@@ -30,6 +31,7 @@ export default function Services() {
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<AdminService | null | undefined>(undefined); // undefined = đóng, null = thêm mới
   const [viewing, setViewing] = useState<AdminService | null>(null);
+  const [requirements, setRequirements] = useState<AdminService | null>(null);
   const [showCategories, setShowCategories] = useState(false);
   const [overrides, setOverrides] = useState<Record<number, Partial<AdminService>>>({});
   const term = useDebounced(search.trim());
@@ -176,6 +178,7 @@ export default function Services() {
                     <Dropdown label={`Thao tác dịch vụ ${s.name}`} items={[
                       { label: "Chỉnh sửa", icon: "edit", onSelect: () => setEditing(s) },
                       { label: "Chi tiết & bước chuẩn", icon: "eye", onSelect: () => setViewing(s) },
+                      { label: "Yêu cầu chuyên môn", icon: "wrench", onSelect: () => setRequirements(s) },
                       { type: "separator" },
                       active
                         ? { label: "Ngừng áp dụng", icon: "ban", danger: true, onSelect: () => void stop(s) }
@@ -204,6 +207,7 @@ export default function Services() {
         setViewing({ ...viewing, ...change });
         setOverrides(o => ({ ...o, [viewing.id]: { ...o[viewing.id], ...change } }));
       }}/>
+    {requirements && <ServiceRequirementsModal id={requirements.id} name={requirements.name} onClose={() => setRequirements(null)}/>}
     <CategoryDrawer open={showCategories} categories={categories} icons={meta?.icons ?? []} total={meta?.total ?? 0} uncategorized={meta?.uncategorized ?? 0}
       filter={category} onFilter={pick} onClose={() => setShowCategories(false)} onChanged={() => { cats.reload(); list.reload(); }}/>
   </AdminPage>;

@@ -1,3 +1,4 @@
+import { WorkItemStaffingButton } from "../shared/WorkItemStaffing";
 import { fmtDateTime } from "../../services/adminApi";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useAppFeedback } from "../../components/ui/feedbackContext";
@@ -313,8 +314,9 @@ export function RepairPanel({ order, onChanged }: PanelProps) {
     {workItems.length ? <ul className="space-y-1">{workItems.map(item => <li key={item.id} data-testid="work-item" className="flex min-h-9 items-center justify-between gap-3 text-sm">
       <div className="flex min-w-0 items-center gap-2"><p className="min-w-0 truncate font-semibold text-cs-text" title={item.service?.name || item.description || undefined}>{item.service?.name || item.description || `Công việc #${item.id}`}</p><ServiceStoppedTag status={item.service?.status}/><StatusBadge domain="workItem" status={item.status} className="shrink-0"/></div>
       {inRepair && <div className="flex shrink-0 gap-2">
-        {item.status === "PENDING" && <Button size="sm" variant="secondary" disabled={working} onClick={() => void run(() => workflowApi.updateWorkItem(item.id, "IN_PROGRESS"), "Đã bắt đầu công việc.")}>Bắt đầu</Button>}
-        {item.status === "IN_PROGRESS" && <Button size="sm" variant="success" icon="check" disabled={working} onClick={() => void run(() => workflowApi.updateWorkItem(item.id, "COMPLETED"), "Đã hoàn thành công việc.")}>Xong</Button>}
+        <WorkItemStaffingButton id={item.id} status={item.status} onChanged={() => { void onChanged("Đã cập nhật phân công."); }}/>
+        {item.status === "PENDING" && <Button size="sm" variant="secondary" disabled={working} onClick={() => void run(() => workflowApi.updateWorkItem(item.id, "IN_PROGRESS", item.active_lead_id), "Đã bắt đầu công việc.")}>Bắt đầu</Button>}
+        {item.status === "IN_PROGRESS" && <Button size="sm" variant="success" icon="check" disabled={working} onClick={() => void run(() => workflowApi.updateWorkItem(item.id, "COMPLETED", item.active_lead_id), "Đã hoàn thành công việc.")}>Xong</Button>}
       </div>}
     </li>)}</ul> : <p className="text-sm text-cs-muted">Báo giá không có dịch vụ nào được duyệt nên không có công việc.</p>}
 

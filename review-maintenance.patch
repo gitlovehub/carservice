@@ -1,0 +1,780 @@
+diff --git a/backend/routes/api.php b/backend/routes/api.php
+index 914c7b6..c97fd03 100644
+--- a/backend/routes/api.php
++++ b/backend/routes/api.php
+@@ -4,6 +4,7 @@
+ use App\Http\Controllers\Api\AdminHolidayController;
+ use App\Http\Controllers\Api\AdminInsightsController;
+ use App\Http\Controllers\Api\AdminInventoryController;
++use App\Http\Controllers\Api\AdminMaintenanceHistoryController;
+ use App\Http\Controllers\Api\AdminMaintenancePackageController;
+ use App\Http\Controllers\Api\AdminOperationsController;
+ use App\Http\Controllers\Api\AdminPeopleController;
+@@ -378,6 +379,12 @@
+         Route::get('admin/reports', [AdminInsightsController::class, 'reports']);
+ 
+         // Vận hành toàn xưởng: phiếu, hoá đơn, thanh toán, đánh giá, nhật ký.
++        Route::controller(AdminMaintenanceHistoryController::class)->prefix('admin/maintenance-history')->group(function (): void {
++            Route::get('/', 'index');
++            Route::get('{vehicle}', 'show')->whereNumber('vehicle');
++            Route::get('{vehicle}/orders/{repairOrder}', 'order')->whereNumber(['vehicle', 'repairOrder']);
++        });
++
+         Route::controller(AdminOperationsController::class)->prefix('admin')->group(function (): void {
+             Route::get('repair-orders', 'repairOrders');
+             Route::get('repair-orders/{repairOrder}', 'repairOrder')->whereNumber('repairOrder');
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index f9396cb..50527cf 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -62,6 +62,7 @@ import AdminServices from "./pages/admin/Services";
+ import AdminWorkingHours from "./pages/admin/WorkingHours";
+ import AdminStaff from "./pages/admin/Staff";
+ import AdminRepairOrders from "./pages/admin/RepairOrders";
++import MaintenanceHistory, { MaintenanceVehicleHistory } from "./pages/admin/MaintenanceHistory";
+ import AdminInvoices from "./pages/admin/Invoices";
+ import AdminReviews from "./pages/admin/Reviews";
+ import AdminAuditLogs from "./pages/admin/AuditLogs";
+@@ -194,6 +195,8 @@ function App() {
+       <Route path="promotions" element={<ModulePlaceholder area="Quản trị" title="Khuyến mãi" description="Mã giảm giá và chương trình ưu đãi cho khách hàng." owner="PROMO-01"/>}/>
+       <Route path="staff" element={<AdminStaff/>}/>
+       <Route path="repair-orders" element={<AdminRepairOrders/>}/>
++      <Route path="maintenance-history" element={<MaintenanceHistory/>}/>
++      <Route path="maintenance-history/:vehicleId" element={<MaintenanceVehicleHistory/>}/>
+       <Route path="invoices" element={<AdminInvoices/>}/>
+       <Route path="reviews" element={<AdminReviews/>}/>
+       {/* Hãng & dòng xe: trang thật dùng API /api/admin/vehicle-{brands,models,trims} (không dùng mock). */}
+diff --git a/frontend/src/layouts/navigation.ts b/frontend/src/layouts/navigation.ts
+index ec4c747..6080a8d 100644
+--- a/frontend/src/layouts/navigation.ts
++++ b/frontend/src/layouts/navigation.ts
+@@ -43,6 +43,7 @@ export const shellNavigation: Record<ShellArea, ShellNavItem[]> = {
+     { label: "Tổng quan", path: "/admin", icon: "dashboard", group: "Điều hành" },
+     { label: "Lịch hẹn", path: "/admin/appointments", icon: "calendar", group: "Điều hành" },
+     { label: "Phiếu sửa chữa", path: "/admin/repair-orders", icon: "clipboard", group: "Điều hành" },
++    { label: "Lịch sử bảo dưỡng", path: "/admin/maintenance-history", icon: "history", group: "Điều hành" },
+     { label: "Hoá đơn & thanh toán", path: "/admin/invoices", icon: "dollar", group: "Điều hành" },
+     { label: "Duyệt ngoại lệ biên bản", path: "/admin/handover-exceptions", icon: "shield", group: "Điều hành" },
+     { label: "Báo cáo", path: "/admin/reports", icon: "chart", group: "Điều hành" },
+diff --git a/backend/app/Http/Controllers/Api/AdminMaintenanceHistoryController.php b/backend/app/Http/Controllers/Api/AdminMaintenanceHistoryController.php
+new file mode 100644
+index 0000000..3deee2f
+--- /dev/null
++++ b/backend/app/Http/Controllers/Api/AdminMaintenanceHistoryController.php
+@@ -0,0 +1,203 @@
++<?php
++
++namespace App\Http\Controllers\Api;
++
++use App\Http\Controllers\Controller;
++use App\Models\RepairOrder;
++use App\Models\Service;
++use App\Models\Vehicle;
++use App\Support\GarageDay;
++use Illuminate\Database\Eloquent\Builder;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Pagination\LengthAwarePaginator;
++use Illuminate\Validation\Rule;
++
++class AdminMaintenanceHistoryController extends Controller
++{
++    private const STATUSES = [RepairOrder::COMPLETED, RepairOrder::HANDED_OVER];
++
++    private const VEHICLE_RELATIONS = ['model:id,brand_id,name', 'model.brand:id,name'];
++
++    public function index(Request $request): JsonResponse
++    {
++        $filters = $request->validate([
++            ...$this->paginationRules(),
++            'search' => ['nullable', 'string', 'max:120'],
++            'date_from' => ['nullable', 'date_format:Y-m-d'],
++            'date_to' => ['nullable', 'date_format:Y-m-d', ...($request->filled('date_from') ? ['after_or_equal:date_from'] : [])],
++            'service_id' => ['nullable', 'integer', 'min:1', 'exists:services,id'],
++            'status' => ['nullable', Rule::in(self::STATUSES)],
++        ]);
++
++        $finished = $this->finishedOrders();
++        $matching = clone $finished;
++
++        if (isset($filters['date_from'])) {
++            $matching->where('completed_at', '>=', GarageDay::start($filters['date_from']));
++        }
++        if (isset($filters['date_to'])) {
++            $matching->where('completed_at', '<', GarageDay::start($filters['date_to'])->addDay());
++        }
++        if (isset($filters['status'])) {
++            $matching->where('status', $filters['status']);
++        }
++        if (isset($filters['service_id'])) {
++            $service = $filters['service_id'];
++            $matching->where(fn (Builder $query) => $query
++                ->whereHas('workItems', fn (Builder $items) => $items->where('service_id', $service))
++                ->orWhereHas('invoice.items', fn (Builder $items) => $items->where('item_type', 'SERVICE')->where('service_id', $service)));
++        }
++
++        $matching->selectRaw('vehicle_id, COUNT(*) as visit_count, MAX(completed_at) as last_completed_at')->groupBy('vehicle_id');
++        $vehicles = Vehicle::withTrashed()
++            ->joinSub($matching, 'history', 'history.vehicle_id', '=', 'vehicles.id')
++            ->select('vehicles.*', 'history.visit_count', 'history.last_completed_at')
++            ->withCasts(['last_completed_at' => 'datetime'])
++            ->with($this->vehicleRelations());
++
++        if (isset($filters['search']) && trim($filters['search']) !== '') {
++            $pattern = '%'.strtr(trim($filters['search']), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
++            $vehicles->where(fn (Builder $query) => $query
++                ->whereRaw("vehicles.license_plate LIKE ? ESCAPE '!'", [$pattern])
++                ->orWhereRaw("vehicles.vin LIKE ? ESCAPE '!'", [$pattern])
++                ->orWhereHas('customer', fn (Builder $customer) => $customer->withTrashed()
++                    ->whereRaw("full_name LIKE ? ESCAPE '!'", [$pattern])
++                    ->orWhereRaw("phone LIKE ? ESCAPE '!'", [$pattern])));
++        }
++
++        $page = $vehicles->orderByDesc('history.last_completed_at')->orderByDesc('vehicles.id')
++            ->paginate($filters['per_page'] ?? 10, page: $filters['page'] ?? 1)
++            ->through(fn (Vehicle $vehicle) => [
++                ...$this->vehicleRow($vehicle),
++                'visit_count' => (int) $vehicle->visit_count,
++                'last_completed_at' => $vehicle->last_completed_at?->toISOString(),
++            ]);
++
++        $month = now(GarageDay::TIMEZONE)->startOfMonth();
++        $summary = $finished->selectRaw('COUNT(DISTINCT vehicle_id) as vehicles, COUNT(*) as visits')
++            ->selectRaw('COUNT(CASE WHEN completed_at >= ? AND completed_at < ? THEN 1 END) as visits_this_month', [
++                $month->copy()->utc(), $month->copy()->addMonth()->utc(),
++            ])->toBase()->first();
++
++        return response()->json([
++            'data' => $page->items(),
++            'meta' => $this->meta($page),
++            'summary' => array_map('intval', (array) $summary),
++            'services' => Service::query()->orderBy('name')->orderBy('id')->get(['id', 'name']),
++        ]);
++    }
++
++    public function show(Request $request, string $vehicle): JsonResponse
++    {
++        $filters = $request->validate($this->paginationRules());
++        $vehicle = Vehicle::withTrashed()->findOrFail($vehicle);
++        $orders = $this->finishedOrders()->whereBelongsTo($vehicle);
++
++        $page = $orders->with('invoice:id,repair_order_id,invoice_code,total_amount,status')
++            ->orderByDesc('completed_at')->orderByDesc('id')
++            ->paginate($filters['per_page'] ?? 10, page: $filters['page'] ?? 1)
++            ->through(fn (RepairOrder $order) => $this->orderRow($order));
++        abort_if($page->total() === 0, 404);
++
++        return response()->json([
++            'vehicle' => $this->vehicleRow($vehicle->load($this->vehicleRelations())),
++            'data' => $page->items(),
++            'meta' => $this->meta($page),
++        ]);
++    }
++
++    public function order(string $vehicle, string $repairOrder): JsonResponse
++    {
++        $order = $this->finishedOrders()->where('vehicle_id', $vehicle)->with([
++            'customer' => fn ($relation) => $relation->withTrashed()->select('id', 'full_name', 'phone'),
++            'workItems.service:id,name',
++            'workItems.technician:id,employee_id',
++            'workItems.technician.employee:id,full_name',
++            'assignments.technician:id,employee_id',
++            'assignments.technician.employee:id,full_name',
++            'usedParts.part:id,name,unit',
++            'invoice.items.service:id,name',
++        ])->findOrFail($repairOrder);
++
++        $invoice = $order->invoice;
++        $services = $order->workItems->pluck('service')
++            ->concat($invoice?->items->where('item_type', 'SERVICE')->pluck('service') ?? [])
++            ->filter()->unique('id')->values();
++
++        return response()->json(['data' => [
++            ...$this->orderRow($order),
++            'customer' => $order->customer?->only(['id', 'full_name', 'phone']),
++            'services' => $services->map(fn (Service $service) => $service->only(['id', 'name'])),
++            'work_items' => $order->workItems->map(fn ($item) => [
++                ...$item->only(['id', 'service_id', 'service_step_id', 'description', 'status', 'started_at', 'completed_at']),
++                'technician' => $item->technician?->employee?->full_name,
++            ]),
++            'assignments' => $order->assignments->map(fn ($assignment) => [
++                ...$assignment->only(['id', 'status', 'assigned_at']),
++                'technician' => $assignment->technician?->employee?->full_name,
++            ]),
++            'used_parts' => $order->usedParts->map(fn ($part) => [
++                ...$part->only(['id', 'work_item_id', 'quantity', 'unit_price', 'used_at']),
++                'name' => $part->part?->name,
++                'unit' => $part->part?->unit,
++            ]),
++            'invoice' => $invoice ? [
++                ...$invoice->only(['id', 'invoice_code', 'status', 'subtotal', 'discount_amount', 'total_amount']),
++                'items' => $invoice->items->map(fn ($item) => $item->only([
++                    'id', 'item_type', 'description', 'quantity', 'unit_price', 'amount',
++                ])),
++            ] : null,
++        ]]);
++    }
++
++    private function finishedOrders(): Builder
++    {
++        return RepairOrder::query()->whereIn('status', self::STATUSES);
++    }
++
++    private function vehicleRelations(): array
++    {
++        return [
++            ...self::VEHICLE_RELATIONS,
++            'customer' => fn ($relation) => $relation->withTrashed()->select('id', 'full_name', 'phone'),
++        ];
++    }
++
++    private function vehicleRow(Vehicle $vehicle): array
++    {
++        return [
++            ...$vehicle->only(['id', 'license_plate', 'vin']),
++            'brand' => $vehicle->model?->brand?->name,
++            'model' => $vehicle->model?->name,
++            'customer' => $vehicle->customer?->only(['id', 'full_name', 'phone']),
++            'is_deleted' => $vehicle->trashed(),
++        ];
++    }
++
++    private function orderRow(RepairOrder $order): array
++    {
++        return [
++            ...$order->only(['id', 'repair_order_code', 'status', 'mileage_received', 'received_at', 'completed_at', 'handed_over_at']),
++            'invoice' => $order->invoice?->only(['id', 'invoice_code', 'total_amount', 'status']),
++        ];
++    }
++
++    private function paginationRules(): array
++    {
++        return [
++            'page' => ['sometimes', 'required', 'integer', 'min:1', 'max:2147483647'],
++            'per_page' => ['sometimes', 'required', 'integer', 'between:1,100'],
++        ];
++    }
++
++    private function meta(LengthAwarePaginator $page): array
++    {
++        return [
++            'current_page' => $page->currentPage(),
++            'last_page' => $page->lastPage(),
++            'per_page' => $page->perPage(),
++            'total' => $page->total(),
++        ];
++    }
++}
+diff --git a/backend/tests/Feature/MaintenanceHistoryTest.php b/backend/tests/Feature/MaintenanceHistoryTest.php
+new file mode 100644
+index 0000000..e2748c6
+--- /dev/null
++++ b/backend/tests/Feature/MaintenanceHistoryTest.php
+@@ -0,0 +1,176 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Models\Account;
++use App\Models\Customer;
++use App\Models\Employee;
++use App\Models\RepairOrder;
++use App\Models\Service;
++use App\Models\TechnicianProfile;
++use App\Models\Vehicle;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Carbon;
++use Illuminate\Support\Facades\DB;
++use Tests\TestCase;
++
++class MaintenanceHistoryTest extends TestCase
++{
++    use RefreshDatabase;
++
++    private const API = '/api/admin/maintenance-history';
++
++    public function test_list_searches_vehicle_and_customer_and_counts_distinct_visits(): void
++    {
++        $this->travelTo(now()->setDate(2026, 12, 20)->startOfDay());
++        $this->actingAs(Account::factory()->admin()->create());
++        $customer = Customer::factory()->create(['full_name' => 'Nguyen History', 'phone' => '0912345678']);
++        $vehicle = Vehicle::factory()->create([
++            'customer_id' => $customer->id, 'license_plate' => '51A12345', 'vin' => '1HGCM82633A004352',
++        ]);
++        $first = $this->order($vehicle, RepairOrder::COMPLETED, '2026-11-30 17:05:00');
++        $this->order($vehicle, RepairOrder::HANDED_OVER, '2026-12-04 08:00:00');
++        $other = Vehicle::factory()->create();
++        $this->order($other, RepairOrder::COMPLETED, '2026-11-30 16:59:59');
++        $this->order(Vehicle::factory()->create(), RepairOrder::IN_PROGRESS);
++        $service = Service::factory()->create();
++        foreach ([1, 2] as $step) {
++            $stepId = DB::table('service_steps')->insertGetId([
++                'service_id' => $service->id, 'step_order' => $step, 'name' => "Step {$step}", 'standard_minutes' => 15,
++            ]);
++            $first->workItems()->create(['service_id' => $service->id, 'service_step_id' => $stepId, 'description' => "Step {$step}"]);
++        }
++
++        foreach (['51A12345', '1HGCM82633A004352', 'Nguyen History', '0912345678'] as $search) {
++            $this->getJson(self::API.'?'.http_build_query(['search' => $search]))
++                ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $vehicle->id)
++                ->assertJsonPath('data.0.visit_count', 2)->assertJsonPath('data.0.last_completed_at', '2026-12-04T08:00:00.000000Z')
++                ->assertJsonPath('summary.vehicles', 2)->assertJsonPath('summary.visits', 3)->assertJsonPath('summary.visits_this_month', 2);
++        }
++
++        $this->getJson(self::API.'?date_from=2026-12-01&date_to=2026-12-01')
++            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $vehicle->id);
++        $this->getJson(self::API.'?status=COMPLETED&service_id='.$service->id)
++            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.visit_count', 1);
++        $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$first->id)
++            ->assertOk()->assertJsonCount(1, 'data.services')->assertJsonCount(2, 'data.work_items');
++        $this->getJson(self::API.'?page=2&per_page=1')
++            ->assertOk()->assertJsonPath('meta.total', 2)->assertJsonPath('data.0.id', $other->id);
++        $this->getJson(self::API.'?search=%25')->assertOk()->assertJsonCount(0, 'data');
++    }
++
++    public function test_month_boundaries_distinct_vehicles_and_closed_orders(): void
++    {
++        // The garage is already in December, while the UTC date is still November 30.
++        $this->travelTo(Carbon::parse('2026-11-30 17:00:00', 'UTC'));
++        $this->actingAs(Account::factory()->admin()->create());
++
++        $vehicle = Vehicle::factory()->create();
++        $this->order($vehicle, RepairOrder::COMPLETED, '2026-11-30 16:59:59');
++        $start = $this->order($vehicle, RepairOrder::COMPLETED, '2026-11-30 17:00:00');
++        $last = $this->order($vehicle, RepairOrder::HANDED_OVER, '2026-12-31 16:59:59');
++        $this->order($vehicle, RepairOrder::HANDED_OVER, '2026-12-31 17:00:00');
++        $closedVehicle = Vehicle::factory()->create();
++        $closed = $this->order($closedVehicle, RepairOrder::CLOSED);
++        $closed->workItems()->create(['description' => 'One completed item on an abandoned order', 'status' => 'COMPLETED']);
++
++        foreach ([Service::factory()->create(), Service::factory()->create()] as $service) {
++            $start->workItems()->create(['service_id' => $service->id, 'description' => 'Recorded service']);
++        }
++
++        $this->getJson(self::API.'?date_from=2026-12-01&date_to=2026-12-31')
++            ->assertOk()->assertJsonCount(1, 'data')
++            ->assertJsonPath('data.0.visit_count', 2)
++            ->assertJsonPath('data.0.last_completed_at', '2026-12-31T16:59:59.000000Z')
++            ->assertJsonPath('summary.vehicles', 1)
++            ->assertJsonPath('summary.visits', 4)
++            ->assertJsonPath('summary.visits_this_month', 2);
++        $this->getJson(self::API.'/'.$vehicle->id.'?page=2&per_page=1')
++            ->assertOk()->assertJsonPath('meta.total', 4)->assertJsonPath('data.0.id', $last->id);
++        $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$start->id)->assertOk()->assertJsonCount(2, 'data.services');
++        $this->getJson(self::API.'/'.$closedVehicle->id)->assertNotFound();
++        $this->getJson(self::API.'/'.$closedVehicle->id.'/orders/'.$closed->id)->assertNotFound();
++    }
++
++    public function test_soft_deleted_vehicle_keeps_history_and_reads_only_recorded_data(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $vehicle = Vehicle::factory()->create();
++        $finished = $this->order($vehicle, RepairOrder::HANDED_OVER);
++        $pending = $this->order($vehicle, RepairOrder::IN_PROGRESS);
++        $other = $this->order(Vehicle::factory()->create(), RepairOrder::COMPLETED);
++        $assigned = TechnicianProfile::factory()->create();
++        $performer = TechnicianProfile::factory()->create();
++        $finished->assignments()->create(['technician_id' => $assigned->id, 'status' => 'COMPLETED', 'note' => 'Internal note']);
++        $finished->workItems()->create(['technician_id' => $performer->id, 'description' => 'Recorded work', 'status' => 'COMPLETED']);
++        $finished->workItems()->create(['description' => 'Unattributed work']);
++        $partId = DB::table('parts')->insertGetId(['sku' => 'HISTORY-1', 'name' => 'Filter', 'unit' => 'piece']);
++        $finished->usedParts()->create(['part_id' => $partId, 'quantity' => 1, 'unit_price' => 20000]);
++        $invoice = $finished->invoice()->create([
++            'invoice_code' => 'HISTORY-INV', 'status' => 'PAID', 'subtotal' => 30000, 'discount_amount' => 0, 'total_amount' => 30000,
++        ]);
++        $invoice->items()->create(['item_type' => 'PART', 'part_id' => $partId, 'description' => 'Filter', 'quantity' => 1, 'unit_price' => 30000, 'amount' => 30000]);
++        $vehicle->delete();
++
++        $this->getJson(self::API.'?search='.$vehicle->vin)->assertOk()->assertJsonPath('data.0.is_deleted', true);
++        $this->getJson(self::API.'/'.$vehicle->id)->assertOk()->assertJsonPath('vehicle.is_deleted', true)
++            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $finished->id);
++        $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$finished->id)
++            ->assertOk()
++            ->assertJsonPath('data.completed_at', null)
++            ->assertJsonPath('data.work_items.0.technician', $performer->employee->full_name)
++            ->assertJsonPath('data.work_items.1.technician', null)
++            ->assertJsonPath('data.assignments.0.technician', $assigned->employee->full_name)
++            ->assertJsonPath('data.used_parts.0.unit_price', '20000.00')
++            ->assertJsonPath('data.invoice.items.0.amount', '30000.00')
++            ->assertJsonPath('data.invoice.total_amount', '30000.00')
++            ->assertJsonMissingPath('data.assignments.0.note');
++        $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$pending->id)->assertNotFound();
++        $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$other->id)->assertNotFound();
++    }
++
++    public function test_empty_results_and_invalid_filters(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $this->getJson(self::API)->assertOk()->assertJsonPath('summary.vehicles', 0)->assertJsonPath('summary.visits', 0)
++            ->assertJsonPath('summary.visits_this_month', 0)->assertJsonCount(0, 'data');
++        $this->getJson(self::API.'?date_from=2026-12-04&date_to=2026-12-01&status=IN_PROGRESS&per_page=101&page=0&service_id=99999')
++            ->assertUnprocessable()->assertJsonValidationErrors(['date_to', 'status', 'per_page', 'page', 'service_id']);
++    }
++
++    public function test_access_is_restricted_and_customer_payload_excludes_internal_assignments(): void
++    {
++        $account = Account::factory()->customer()->create();
++        $customer = Customer::factory()->create(['account_id' => $account->id]);
++        $vehicle = Vehicle::factory()->create(['customer_id' => $customer->id]);
++        $order = $this->order($vehicle, RepairOrder::COMPLETED);
++        $technician = TechnicianProfile::factory()->create();
++        $order->assignments()->create(['technician_id' => $technician->id, 'status' => 'ASSIGNED', 'note' => 'Internal note']);
++        $order->workItems()->create(['technician_id' => $technician->id, 'description' => 'Recorded work']);
++
++        $this->getJson(self::API)->assertUnauthorized();
++        foreach ([$account, Account::factory()->advisor()->create(), Account::factory()->technician()->create(), Account::factory()->admin()->create(['status' => Account::STATUS_LOCKED])] as $unauthorized) {
++            $this->actingAs($unauthorized);
++            $this->getJson(self::API)->assertForbidden();
++            $this->getJson(self::API.'/'.$vehicle->id)->assertForbidden();
++            $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$order->id)->assertForbidden();
++        }
++
++        $this->actingAs($account)->getJson('/api/me/repair-orders/'.$order->id)->assertOk()
++            ->assertJsonMissingPath('assignments')
++            ->assertJsonMissingPath('work_items.0.technician.employee.phone')
++            ->assertJsonMissingPath('work_items.0.technician.employee.account_id');
++    }
++
++    private function order(Vehicle $vehicle, string $status, ?string $completedAt = null): RepairOrder
++    {
++        return $vehicle->repairOrders()->create([
++            'repair_order_code' => 'RO-'.fake()->unique()->numerify('##########'),
++            'customer_id' => $vehicle->customer_id,
++            'advisor_id' => Employee::factory()->create()->id,
++            'status' => $status,
++            'received_at' => $completedAt ?? now(),
++            'completed_at' => $completedAt,
++        ]);
++    }
++}
+diff --git a/frontend/src/pages/admin/MaintenanceHistory.tsx b/frontend/src/pages/admin/MaintenanceHistory.tsx
+new file mode 100644
+index 0000000..bad1ce4
+--- /dev/null
++++ b/frontend/src/pages/admin/MaintenanceHistory.tsx
+@@ -0,0 +1,243 @@
++import { useCallback, useEffect, useMemo, useState } from "react";
++import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
++import { Button, DataTable, DateInput, Drawer, EmptyState, ErrorState, LoadingState, Pagination, SearchInput, type Column } from "../../components/ui";
++import { StatusBadge } from "../../components/ui/Badge";
++import { buttonClass } from "../../components/ui/buttonClass";
++import { errorMessage } from "../../services/adminApi";
++import { LIVE_EVENT } from "../../services/liveSync";
++import { adminMaintenanceHistoryApi, type FinishedStatus, type HistoryOrder, type HistoryOrderDetail, type HistoryVehicleRow } from "../../services/adminMaintenanceHistoryApi";
++import { AdminPage, ClearFilters, FilterSelect, InfoList, PaneSection, StatCard, Toolbar } from "./kit/AdminKit";
++import { vnd } from "./kit/format";
++
++import { useDebounced } from "./kit/useDebounced";
++
++const historyPath = "/admin/maintenance-history";
++const unknown = "Chưa ghi nhận";
++const dateFormat = new Intl.DateTimeFormat("vi-VN", {
++  timeZone: "Asia/Ho_Chi_Minh", dateStyle: "short", timeStyle: "short",
++});
++const date = (value: string | null) => {
++  const timestamp = value ? Date.parse(value) : NaN;
++  return Number.isFinite(timestamp) ? dateFormat.format(timestamp) : unknown;
++};
++const cost = (value: string) => vnd(Number(value));
++const duration = (start: string | null, end: string | null) => {
++  const elapsed = start && end ? Date.parse(end) - Date.parse(start) : NaN;
++  if (!Number.isFinite(elapsed) || elapsed < 0) return unknown;
++  if (elapsed < 60000) return "Dưới 1 phút";
++  return Math.floor(elapsed / 60000) + " phút";
++};
++
++const vehicleColumns = (returnSearch: string): Column<HistoryVehicleRow>[] => [
++  { key: "plate", header: "Biển số", primary: true, render: vehicle => <b>{vehicle.license_plate ?? unknown}{vehicle.is_deleted && <small className="block text-cs-muted">Đã xóa khỏi danh sách xe</small>}</b> },
++  { key: "brand", header: "Hãng", render: vehicle => vehicle.brand ?? "—" },
++  { key: "model", header: "Dòng xe", render: vehicle => vehicle.model ?? "—" },
++  { key: "customer", header: "Khách hàng", render: vehicle => vehicle.customer?.full_name ?? unknown },
++  { key: "visits", header: "Số lượt", render: vehicle => vehicle.visit_count },
++  { key: "last", header: "Lần gần nhất", render: vehicle => date(vehicle.last_completed_at) },
++  { key: "action", header: "Chi tiết", render: vehicle => <Link className={buttonClass({ size: "sm" })} to={historyPath + "/" + vehicle.id} state={{ returnSearch }}>Xem lịch sử</Link> },
++];
++
++function useHistoryRequest<T>(load: ((signal: AbortSignal) => Promise<T>) | null) {
++  const [attempt, setAttempt] = useState(0);
++  const [result, setResult] = useState<{
++    load: typeof load; attempt: number; data: T | null; error: string;
++  } | null>(null);
++
++  useEffect(() => {
++    if (!load) return;
++    let active: AbortController | undefined;
++    const request = () => {
++      active?.abort();
++      const controller = new AbortController();
++      active = controller;
++      void load(controller.signal).then(data => {
++        if (!controller.signal.aborted) setResult({ load, attempt, data, error: "" });
++      }).catch((error: unknown) => {
++        if (!controller.signal.aborted) setResult({ load, attempt, data: null, error: errorMessage(error) });
++      });
++    };
++    request();
++    window.addEventListener(LIVE_EVENT, request);
++    return () => {
++      active?.abort();
++      window.removeEventListener(LIVE_EVENT, request);
++    };
++  }, [load, attempt]);
++
++  const ready = result !== null && result.load === load && result.attempt === attempt;
++  return {
++    data: ready ? result.data : null,
++    previous: result?.data ?? null,
++    error: ready ? result.error : "",
++    loading: load !== null && !ready,
++    reload: () => setAttempt(previous => previous + 1),
++  };
++}
++
++export default function MaintenanceHistory() {
++  const [filters, setFilters] = useSearchParams();
++  const pageValue = Number(filters.get("page"));
++  const page = Number.isInteger(pageValue) && pageValue > 0 && pageValue <= 2147483647 ? pageValue : 1;
++  const search = filters.get("search") ?? "";
++  const service = filters.get("service") ?? "all";
++  const rawStatus = filters.get("status");
++  const status: FinishedStatus | "all" = rawStatus === "COMPLETED" || rawStatus === "HANDED_OVER" ? rawStatus : "all";
++  const from = filters.get("from") ?? "";
++  const to = filters.get("to") ?? "";
++  const change = (name: string, value: string) => {
++    const next = new URLSearchParams(filters);
++    if (name !== "page") next.delete("page");
++    if (value && value !== "all" || name === "search" && value) next.set(name, value);
++    else next.delete(name);
++    setFilters(next, { replace: true });
++  };
++  const term = useDebounced(search.trim());
++  const load = useCallback((signal: AbortSignal) => adminMaintenanceHistoryApi.list({
++    page, search: term, date_from: from, date_to: to,
++    service_id: service === "all" ? undefined : Number(service),
++    status: status === "all" ? undefined : status,
++  }, signal), [page, term, from, to, service, status]);
++  const result = useHistoryRequest(load);
++  const searching = term !== search.trim();
++  const data = searching ? null : result.data;
++  const summary = (data ?? result.previous)?.summary;
++  const services = (data ?? result.previous)?.services ?? [];
++  const meta = data?.meta;
++
++  return <AdminPage title="Lịch sử bảo dưỡng">
++    <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
++      <StatCard icon="car" label="Tổng số xe đã bảo dưỡng" value={summary?.vehicles ?? "—"}/>
++      <StatCard icon="history" tone="violet" label="Tổng lượt bảo dưỡng" value={summary?.visits ?? "—"}/>
++      <StatCard icon="clock" tone="success" label="Lượt trong tháng" value={summary?.visits_this_month ?? "—"}/>
++    </div>
++    <Toolbar>
++      <SearchInput value={search} onChange={value => change("search", value)} placeholder="Biển số, VIN, tên khách, số điện thoại"/>
++      <div className="grid w-full grid-cols-2 gap-2 sm:w-auto">
++        <label className="min-w-0 text-caption text-cs-muted">Hoàn thành từ ngày
++          <DateInput value={from} max={to || undefined} onChange={({ target }) => { change("from", target.value); }}/>
++        </label>
++        <label className="min-w-0 text-caption text-cs-muted">Đến ngày
++          <DateInput value={to} min={from || undefined} onChange={({ target }) => { change("to", target.value); }}/>
++        </label>
++      </div>
++      <FilterSelect label="Dịch vụ" value={service} onChange={value => change("service", value)}
++        options={[{ value: "all", label: "Tất cả" }, ...services.map(item => ({ value: String(item.id), label: item.name }))]}/>
++      <FilterSelect label="Trạng thái phiếu" value={status} onChange={value => change("status", value)}
++        options={[{ value: "all", label: "Tất cả" }, { value: "COMPLETED", label: "Hoàn thành" }, { value: "HANDED_OVER", label: "Đã bàn giao" }]}/>
++      <ClearFilters active={!!(search || from || to) || service !== "all" || status !== "all"}
++        onClear={() => setFilters({}, { replace: true })}/>
++    </Toolbar>
++    <DataTable caption="Xe đã bảo dưỡng" columns={vehicleColumns(filters.toString())} rows={data?.data ?? []} rowKey={vehicle => vehicle.id}
++      loading={searching || result.loading} error={searching ? undefined : result.error || undefined} onRetry={result.reload}
++      footer={meta && <Pagination page={meta.current_page} totalPages={meta.last_page} totalItems={meta.total} pageSize={meta.per_page} onChange={value => change("page", String(value))}/>}/>
++  </AdminPage>;
++}
++
++export function MaintenanceVehicleHistory() {
++  const { vehicleId } = useParams();
++  const id = Number(vehicleId);
++  if (!Number.isSafeInteger(id) || id < 1) {
++    return <AdminPage title="Lịch sử xe"><ErrorState description="Mã xe không hợp lệ."/></AdminPage>;
++  }
++  return <VehicleHistory key={id} id={id}/>;
++}
++
++function VehicleHistory({ id }: { id: number }) {
++  const { state } = useLocation();
++  const returnSearch = typeof state?.returnSearch === "string" ? state.returnSearch : "";
++  const [page, setPage] = useState(1);
++  const [selected, setSelected] = useState<number | null>(null);
++  const loadHistory = useCallback((signal: AbortSignal) => adminMaintenanceHistoryApi.vehicle(id, page, signal), [id, page]);
++  const loadDetails = useMemo(() => selected === null ? null
++    : (signal: AbortSignal) => adminMaintenanceHistoryApi.order(id, selected, signal), [id, selected]);
++  const history = useHistoryRequest(loadHistory);
++  const details = useHistoryRequest(loadDetails);
++  const vehicle = history.data?.vehicle;
++  const meta = history.data?.meta;
++  const orders: Column<HistoryOrder>[] = [
++    { key: "order", header: "Phiếu sửa chữa", primary: true, render: order => <b>{order.repair_order_code}</b> },
++    { key: "date", header: "Hoàn thành", render: order => date(order.completed_at) },
++    { key: "status", header: "Trạng thái", render: order => <StatusBadge domain="repair" status={order.status}/> },
++    { key: "cost", header: "Tổng hóa đơn", render: order => order.invoice ? cost(order.invoice.total_amount) : "Chưa có hóa đơn" },
++    { key: "detail", header: "Chi tiết", render: order => <Button size="sm" onClick={() => setSelected(order.id)}>Xem phiếu</Button> },
++  ];
++
++  return <AdminPage title={vehicle ? "Lịch sử xe " + (vehicle.license_plate ?? "#" + vehicle.id) : "Lịch sử xe"}
++    actions={<Link className={buttonClass({})} to={{ pathname: historyPath, search: returnSearch }}>Về danh sách</Link>}>
++    {vehicle && <PaneSection title="Thông tin xe và khách hàng" icon="car">
++      <InfoList items={[
++        { label: "Hãng và dòng xe", value: [vehicle.brand, vehicle.model].filter(Boolean).join(" ") || unknown },
++        { label: "VIN", value: vehicle.vin ?? unknown },
++        { label: "Khách hàng", value: vehicle.customer?.full_name ?? unknown },
++        { label: "Điện thoại", value: vehicle.customer?.phone ?? unknown },
++        ...(vehicle.is_deleted ? [{ label: "Hồ sơ xe", value: "Đã xóa khỏi danh sách xe" }] : []),
++      ]}/>
++    </PaneSection>}
++    <DataTable caption="Các lần bảo dưỡng" columns={orders} rows={history.data?.data ?? []} rowKey={order => order.id}
++      loading={history.loading} error={history.error || undefined} onRetry={history.reload}
++      footer={meta && <Pagination page={meta.current_page} totalPages={meta.last_page} totalItems={meta.total} pageSize={meta.per_page} onChange={setPage}/>}/>
++    <Drawer open={selected !== null} onClose={() => setSelected(null)} title="Chi tiết lần bảo dưỡng" width="lg">
++      {details.loading && <LoadingState compact/>}
++      {details.error && <ErrorState compact description={details.error} onRetry={details.reload}/>}
++      {details.data && <OrderDetail order={details.data.data}/>}
++    </Drawer>
++  </AdminPage>;
++}
++
++function OrderDetail({ order }: { order: HistoryOrderDetail }) {
++  const missing = <p className="text-small text-cs-muted">Chưa có dữ liệu ghi nhận.</p>;
++  const invoice = order.invoice;
++  return <>
++    <PaneSection title={order.repair_order_code} icon="clipboard">
++      <InfoList items={[
++        { label: "Trạng thái", value: <StatusBadge domain="repair" status={order.status}/> },
++        { label: "Khách trên phiếu", value: order.customer?.full_name ?? unknown },
++        { label: "Tiếp nhận", value: date(order.received_at) },
++        { label: "Hoàn thành", value: date(order.completed_at) },
++        { label: "Bàn giao", value: date(order.handed_over_at) },
++        { label: "Số km lúc nhận", value: order.mileage_received ?? unknown },
++      ]}/>
++    </PaneSection>
++    <PaneSection title="Dịch vụ và hạng mục" icon="wrench">
++      {order.services.length > 0 && <p className="mb-3 text-small">{order.services.map(service => service.name).join(", ")}</p>}
++      {order.work_items.length ? <ul className="space-y-2 text-small">{order.work_items.map(item => <li key={item.id} className="border-b border-cs-border pb-2">
++        <b>{item.description}</b> <StatusBadge domain="workItem" status={item.status}/>
++        <p className="text-cs-muted">Kỹ thuật viên trên hạng mục · {item.technician ?? unknown}</p>
++        <p className="text-cs-muted">Bắt đầu · {date(item.started_at)} · Hoàn thành · {date(item.completed_at)} · Thời lượng · {duration(item.started_at, item.completed_at)}</p>
++      </li>)}</ul> : missing}
++    </PaneSection>
++    <PaneSection title="Kỹ thuật viên được phân công cấp phiếu" icon="id-card">
++      {order.assignments.length ? <ul className="space-y-2 text-small">{order.assignments.map(item => <li key={item.id}>
++        <b>{item.technician ?? unknown}</b> · {date(item.assigned_at)} · {assignmentLabel[item.status] ?? item.status}
++      </li>)}</ul> : missing}
++    </PaneSection>
++    <PaneSection title="Phụ tùng thực dùng" icon="box">
++      {order.used_parts.length ? <ul className="space-y-2 text-small">{order.used_parts.map(item => <li key={item.id} className="flex flex-wrap justify-between gap-2">
++        <span>{item.name ?? unknown} × {item.quantity} {item.unit}</span><span>{cost(item.unit_price)} / {item.unit ?? "đơn vị"}</span>
++      </li>)}</ul> : missing}
++    </PaneSection>
++    <PaneSection title="Hóa đơn và chi phí" icon="receipt">
++      {invoice ? <>
++        <InfoList items={[
++          { label: "Mã hóa đơn", value: invoice.invoice_code },
++          { label: "Trạng thái", value: <StatusBadge domain="invoice" status={invoice.status}/> },
++          { label: "Tạm tính", value: cost(invoice.subtotal) },
++          { label: "Giảm giá", value: cost(invoice.discount_amount) },
++          { label: "Tổng tiền", value: <b>{cost(invoice.total_amount)}</b> },
++        ]}/>
++        <ul className="mt-3 space-y-2 border-t border-cs-border pt-3 text-small">{invoice.items.map(item => <li key={item.id} className="flex flex-wrap justify-between gap-2">
++          <span>{item.description} × {item.quantity}</span><span>{cost(item.amount)}</span>
++        </li>)}</ul>
++      </> : <EmptyState compact title="Chưa có hóa đơn"/>}
++    </PaneSection>
++  </>;
++}
++
++const assignmentLabel: Record<string, string> = {
++  ASSIGNED: "Đã phân công",
++  IN_PROGRESS: "Đang thực hiện",
++  COMPLETED: "Hoàn thành",
++  CANCELLED: "Đã hủy",
++};
++
+diff --git a/frontend/src/services/adminMaintenanceHistoryApi.ts b/frontend/src/services/adminMaintenanceHistoryApi.ts
+new file mode 100644
+index 0000000..8422088
+--- /dev/null
++++ b/frontend/src/services/adminMaintenanceHistoryApi.ts
+@@ -0,0 +1,76 @@
++import { fetchApi } from "./api";
++import { query, type Paged } from "./adminApi";
++
++type Customer = { id: number; full_name: string; phone: string | null };
++type Service = { id: number; name: string };
++export type FinishedStatus = "COMPLETED" | "HANDED_OVER";
++
++export type HistoryVehicle = {
++  id: number;
++  license_plate: string | null;
++  vin: string | null;
++  brand: string | null;
++  model: string | null;
++  customer: Customer | null;
++  is_deleted: boolean;
++};
++
++export type HistoryVehicleRow = HistoryVehicle & { visit_count: number; last_completed_at: string | null };
++
++type Invoice = { id: number; invoice_code: string; total_amount: string; status: string };
++export type HistoryOrder = {
++  id: number;
++  repair_order_code: string;
++  status: FinishedStatus;
++  mileage_received: number | null;
++  received_at: string | null;
++  completed_at: string | null;
++  handed_over_at: string | null;
++  invoice: Invoice | null;
++};
++
++export type HistoryOrderDetail = HistoryOrder & {
++  customer: Customer | null;
++  services: Service[];
++  work_items: {
++    id: number;
++    description: string;
++    status: string;
++    technician: string | null;
++    started_at: string | null;
++    completed_at: string | null;
++  }[];
++  assignments: { id: number; status: string; assigned_at: string | null; technician: string | null }[];
++  used_parts: { id: number; name: string | null; quantity: number; unit: string | null; unit_price: string; work_item_id: number | null }[];
++  invoice: (Invoice & {
++    subtotal: string;
++    discount_amount: string;
++    items: { id: number; description: string; quantity: number; amount: string }[];
++  }) | null;
++};
++
++type ListFilters = {
++  search?: string;
++  date_from?: string;
++  date_to?: string;
++  service_id?: number;
++  status?: FinishedStatus;
++  page: number;
++};
++
++type ListResult = Paged<HistoryVehicleRow, { vehicles: number; visits: number; visits_this_month: number }> & { services: Service[] };
++
++const base = "/admin/maintenance-history";
++
++export const adminMaintenanceHistoryApi = {
++  list: ({ search, ...filters }: ListFilters, signal: AbortSignal) => {
++    const params = new URLSearchParams(query(filters));
++    if (search) params.set("search", search);
++    return fetchApi<ListResult>(base + "?" + params, { signal });
++  },
++  vehicle: (id: number, page: number, signal: AbortSignal) =>
++    fetchApi<Paged<HistoryOrder> & { vehicle: HistoryVehicle }>(base + "/" + id + query({ page }), { signal }),
++  order: (vehicleId: number, orderId: number, signal: AbortSignal) =>
++    fetchApi<{ data: HistoryOrderDetail }>(base + "/" + vehicleId + "/orders/" + orderId, { signal }),
++};
++

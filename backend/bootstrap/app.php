@@ -19,6 +19,10 @@ return Application::configure(basePath: dirname(__DIR__))
     // Realtime (Reverb): xác thực kênh riêng bằng token Sanctum như mọi API → POST /api/broadcasting/auth.
     ->withBroadcasting(__DIR__.'/../routes/channels.php', ['prefix' => 'api', 'middleware' => ['api', 'auth:sanctum']])
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->is('api/admin/workforce-history/*')
+            ? null
+            : route('login'));
+
         $middleware->validateCsrfTokens(except: [
             'api/*',
             // Link xác nhận lịch từ email: chữ ký trong URL là quyền truy cập, khách không có phiên đăng nhập.
