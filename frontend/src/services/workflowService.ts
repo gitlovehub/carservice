@@ -117,7 +117,7 @@ export async function listQuotations(params: QuotationListParams, signal?: Abort
 export type WorkflowWorkItem = {
   id: number; description?: string | null; status: string; service?: { name?: string; status?: string } | null;
   technician?: { employee?: { full_name?: string } | null } | null;
-  started_at?: string | null; completed_at?: string | null; standard_minutes?: number | null;
+  started_at?: string | null; completed_at?: string | null; standard_minutes?: number | null; active_lead_id?: number | null;
 };
 export type WorkflowUsedPart = { id: number; part_id: number; quantity: number; unit_price: Money; part?: { name?: string; unit?: string } | null };
 export type CounterMethod = "DIRECT" | "TRANSFER" | "CARD" | "EWALLET";
@@ -660,8 +660,8 @@ export const workflowApi = {
   addRecommendation: (id: number, payload: RecommendationInput) =>
     fetchApi(`/repair-orders/${id}/inspections/recommendations`, { method: "POST", body: JSON.stringify(payload) }),
   completeInspection: (id: number) => fetchApi<WorkflowInspection>(`/repair-orders/${id}/inspections/complete`, { method: "POST" }),
-  updateWorkItem: (workItemId: number, status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED") =>
-    fetchApi(`/work-items/${workItemId}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  updateWorkItem: (workItemId: number, status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED", lead_assignment_id?: number | null) =>
+    fetchApi(`/work-items/${workItemId}/status`, { method: "PATCH", body: JSON.stringify({ status, lead_assignment_id }) }),
   recordUsedPart: (id: number, payload: { part_id: number; quantity: number; work_item_id?: number }) =>
     fetchApi<WorkflowUsedPart>(`/repair-orders/${id}/used-parts`, { method: "POST", body: JSON.stringify(payload) }),
   createInvoice: (id: number) => fetchApi<WorkflowInvoice>(`/repair-orders/${id}/invoice`, { method: "POST" }),
