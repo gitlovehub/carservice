@@ -62,6 +62,8 @@ import AdminServices from "./pages/admin/Services";
 import AdminWorkingHours from "./pages/admin/WorkingHours";
 import AdminStaff from "./pages/admin/Staff";
 import AdminRepairOrders from "./pages/admin/RepairOrders";
+import WorkforceHistory, { WorkforceHistoryDetail } from "./pages/admin/WorkforceHistory";
+import MaintenanceHistory, { MaintenanceVehicleHistory } from "./pages/admin/MaintenanceHistory";
 import AdminInvoices from "./pages/admin/Invoices";
 import AdminReviews from "./pages/admin/Reviews";
 import AdminAuditLogs from "./pages/admin/AuditLogs";
@@ -194,6 +196,10 @@ function App() {
       <Route path="promotions" element={<ModulePlaceholder area="Quản trị" title="Khuyến mãi" description="Mã giảm giá và chương trình ưu đãi cho khách hàng." owner="PROMO-01"/>}/>
       <Route path="staff" element={<AdminStaff/>}/>
       <Route path="repair-orders" element={<AdminRepairOrders/>}/>
+      <Route path="workforce-history" element={<WorkforceHistory/>}/>
+      <Route path="workforce-history/:kind/:id" element={<WorkforceHistoryDetail/>}/>
+      <Route path="maintenance-history" element={<MaintenanceHistory/>}/>
+      <Route path="maintenance-history/:vehicleId" element={<MaintenanceVehicleHistory/>}/>
       <Route path="invoices" element={<AdminInvoices/>}/>
       <Route path="reviews" element={<AdminReviews/>}/>
       {/* Hãng & dòng xe: trang thật dùng API /api/admin/vehicle-{brands,models,trims} (không dùng mock). */}
