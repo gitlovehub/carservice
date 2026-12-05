@@ -222,12 +222,20 @@ class AdminPeopleController extends Controller
             'search' => ['nullable', 'string', 'max:100'],
             'role' => ['nullable', Rule::in(self::STAFF_ROLES)],
             'status' => ['nullable', Rule::in(['ACTIVE', 'INACTIVE'])],
+            'specialty_id' => ['nullable', 'integer', 'min:1', 'exists:specialties,id'],
+            'level' => ['nullable', Rule::in(TechnicianProfile::LEVELS)],
         ]);
 
         $rows = Employee::query()
-            ->with(['account:id,email,role,status', 'technicianProfile'])
+            ->with(['account:id,email,role,status', 'technicianProfile.specialties'])
             ->whereHas('account', fn (Builder $a) => $a->whereIn('role', $filters['role'] ?? null ? [$filters['role']] : self::STAFF_ROLES))
             ->when($filters['status'] ?? null, fn (Builder $q, string $s) => $q->where('status', $s))
+            ->when(isset($filters['specialty_id']) || isset($filters['level']), fn (Builder $q) => $q
+                ->whereHas('account', fn (Builder $account) => $account->where('role', Account::ROLE_TECHNICIAN)))
+            ->when($filters['specialty_id'] ?? null, fn (Builder $q, int $id) => $q
+                ->whereHas('technicianProfile.specialties', fn (Builder $specialties) => $specialties->whereKey($id)))
+            ->when($filters['level'] ?? null, fn (Builder $q, string $level) => $q
+                ->whereHas('technicianProfile', fn (Builder $profile) => $profile->where('level', $level)))
             ->when($this->term($filters), fn (Builder $q, string $like) => $q->where(fn (Builder $q) => $q
                 ->where('full_name', 'like', $like)->orWhere('phone', 'like', $like)
                 ->orWhereHas('account', fn (Builder $a) => $a->where('email', 'like', $like))))
@@ -276,17 +284,28 @@ class AdminPeopleController extends Controller
                 $this->setAccountStatus($employee->account, $data['status'] === 'ACTIVE' ? Account::STATUS_ACTIVE : Account::STATUS_INACTIVE);
             }
             if ($data['role'] === Account::ROLE_TECHNICIAN) {
-                TechnicianProfile::query()->updateOrCreate(['employee_id' => $employee->id], [
-                    'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR',
-                    'is_available' => ($data['status'] ?? $employee->status) === 'ACTIVE',
+                $profile = $employee->technicianProfile()->firstOrNew([], [
+                    'is_available' => $employee->status === 'ACTIVE',
                 ]);
+                if (array_key_exists('specialty', $data)) {
+                    $profile->specialty = $data['specialty'];
+                }
+                if (isset($data['level'])) {
+                    $profile->level = $data['level'];
+                }
+                if ($employee->wasChanged('status')) {
+                    $profile->is_available = $employee->status === 'ACTIVE';
+                }
+                if (! $profile->exists || $profile->isDirty()) {
+                    $profile->save();
+                }
             }
         });
         if (mb_strtolower($previousEmail) !== mb_strtolower((string) $employee->account->email)) {
             app(AccountEmailService::class)->staffEmailChanged($employee->account, $previousEmail, $request->user());
         }
 
-        return response()->json(['message' => 'Đã cập nhật nhân viên.', 'data' => $this->staffRow($employee->fresh(['account', 'technicianProfile']))]);
+        return response()->json(['message' => 'Đã cập nhật nhân viên.', 'data' => $this->staffRow($employee->fresh(['account', 'technicianProfile.specialties']))]);
     }
 
     /** @return array<string, mixed> */
@@ -326,7 +345,7 @@ class AdminPeopleController extends Controller
                 'account_id' => $account->id, 'full_name' => $data['name'], 'phone' => $data['phone'] ?? null, 'status' => $data['status'] ?? 'ACTIVE',
             ]);
             if ($role === Account::ROLE_TECHNICIAN) {
-                TechnicianProfile::query()->create(['employee_id' => $employee->id, 'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR', 'is_available' => true]);
+                TechnicianProfile::query()->create(['employee_id' => $employee->id, 'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR', 'is_available' => $employee->status === 'ACTIVE']);
             }
 
             return $employee;
@@ -336,7 +355,7 @@ class AdminPeopleController extends Controller
             $this->passwordReset->sendOtp($employee->account);
         }
 
-        return $employee->fresh(['account', 'technicianProfile']);
+        return $employee->fresh(['account', 'technicianProfile.specialties']);
     }
 
     /** @return array<string, mixed> */
@@ -351,6 +370,9 @@ class AdminPeopleController extends Controller
             'role' => $e->account?->role,
             'specialty' => $e->technicianProfile?->specialty,
             'level' => $e->technicianProfile?->level,
+            'experience_years' => $e->technicianProfile?->experience_years,
+            'technician_profile_id' => $e->technicianProfile?->id,
+            'specialties' => $e->technicianProfile?->specialties->map->only(['id', 'name', 'is_active']) ?? [],
             'status' => $e->status,
             'joined_at' => $e->created_at?->toIso8601String(),
         ];
