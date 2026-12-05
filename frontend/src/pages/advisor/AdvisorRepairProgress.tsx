@@ -1,3 +1,4 @@
+import { WorkItemStaffingButton } from "../shared/WorkItemStaffing";
 import { useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { EmptyState, ErrorState, LoadingState, Pagination, SearchInput } from "../../components/ui";
@@ -249,8 +250,8 @@ function ProgressPreview({ id, version, onChanged }: { id: number; version: numb
     { id: "notes", label: "Ghi chú", icon: "file" },
   ];
   const workActions = (w: (typeof items)[number]): ReactNode => !inRepair ? null
-    : w.status === "PENDING" ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => workflowApi.updateWorkItem(w.id, "IN_PROGRESS"), "Đã bắt đầu công việc.")}>Bắt đầu</Button>
-    : w.status === "IN_PROGRESS" ? <Button size="sm" variant="success" icon="check" disabled={busy} onClick={() => void run(() => workflowApi.updateWorkItem(w.id, "COMPLETED"), "Đã hoàn thành công việc.")}>Xong</Button>
+    : w.status === "PENDING" ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => workflowApi.updateWorkItem(w.id, "IN_PROGRESS", w.active_lead_id), "Đã bắt đầu công việc.")}>Bắt đầu</Button>
+    : w.status === "IN_PROGRESS" ? <Button size="sm" variant="success" icon="check" disabled={busy} onClick={() => void run(() => workflowApi.updateWorkItem(w.id, "COMPLETED", w.active_lead_id), "Đã hoàn thành công việc.")}>Xong</Button>
     : null;
 
   return <section className="adv-card adv-ro-detail" aria-label={`Tiến độ phiếu ${order.repair_order_code ?? ""}`}>
@@ -300,9 +301,10 @@ function ProgressPreview({ id, version, onChanged }: { id: number; version: numb
             <h3 className="adv-section-title border-b border-cs-border bg-cs-surface-2 px-4 py-3">Hạng mục công việc ({done}/{items.length} xong)</h3>
             {items.length ? <ul className="divide-y divide-cs-border">{items.map(w => <li key={w.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
               <Icon name={w.status === "COMPLETED" ? "check" : w.status === "IN_PROGRESS" ? "refresh" : "clock"} size={18} className={w.status === "COMPLETED" ? "text-success-fg" : "text-cs-muted"}/>
-              <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 font-medium text-cs-text">{w.service?.name || w.description || `Công việc #${w.id}`}<ServiceStoppedTag status={w.service?.status}/></span>
+              <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 font-medium text-cs-text">{w.description || w.service?.name || `Công việc #${w.id}`}<ServiceStoppedTag status={w.service?.status}/></span>
                 {w.technician?.employee?.full_name && <span className="text-caption text-cs-muted">{w.technician.employee.full_name}</span>}</span>
               <StatusBadge domain="workItem" status={w.status}/>
+              <WorkItemStaffingButton id={w.id} status={w.status} onChanged={onChanged}/>
               {workActions(w)}
             </li>)}</ul> : <p className="px-4 py-6 text-small text-cs-muted">Chưa có công việc. Công việc được tạo khi bắt đầu sửa từ các dịch vụ khách đã duyệt.</p>}
           </div>
@@ -323,12 +325,12 @@ function ProgressPreview({ id, version, onChanged }: { id: number; version: numb
             <th className="px-3 py-2.5 text-right font-semibold">Phút chuẩn</th><th className="px-3 py-2.5 font-semibold">Trạng thái</th>
           </tr></thead>
           <tbody className="divide-y divide-cs-border">{items.map(w => <tr key={w.id} className="text-cs-text">
-            <td className="px-3 py-2.5 font-medium"><span className="flex flex-wrap items-center gap-2">{w.service?.name || w.description}<ServiceStoppedTag status={w.service?.status}/></span></td>
+            <td className="px-3 py-2.5 font-medium"><span className="flex flex-wrap items-center gap-2">{w.description || w.service?.name}<ServiceStoppedTag status={w.service?.status}/></span></td>
             <td className="px-3 py-2.5 text-cs-text-2">{w.technician?.employee?.full_name || "—"}</td>
             <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-cs-text-2">{w.started_at ? dayTime(w.started_at) : "—"}</td>
             <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-cs-text-2">{w.completed_at ? dayTime(w.completed_at) : "—"}</td>
             <td className="px-3 py-2.5 text-right tabular-nums">{w.standard_minutes ?? "—"}</td>
-            <td className="whitespace-nowrap px-3 py-2.5"><StatusBadge domain="workItem" status={w.status}/></td>
+            <td className="whitespace-nowrap px-3 py-2.5"><StatusBadge domain="workItem" status={w.status}/><div className="mt-1"><WorkItemStaffingButton id={w.id} status={w.status} onChanged={onChanged}/></div></td>
           </tr>)}</tbody>
         </table>
       </div> : <p className="rounded-xl border border-dashed border-cs-border px-4 py-8 text-center text-small text-cs-muted">Chưa có công việc.</p>)}
