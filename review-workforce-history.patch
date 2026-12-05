@@ -1,0 +1,1225 @@
+diff --git a/backend/app/Http/Controllers/Api/AdminPeopleController.php b/backend/app/Http/Controllers/Api/AdminPeopleController.php
+index 5339f42..34aedbd 100644
+--- a/backend/app/Http/Controllers/Api/AdminPeopleController.php
++++ b/backend/app/Http/Controllers/Api/AdminPeopleController.php
+@@ -371,6 +371,7 @@ private function staffRow(Employee $e): array
+             'specialty' => $e->technicianProfile?->specialty,
+             'level' => $e->technicianProfile?->level,
+             'experience_years' => $e->technicianProfile?->experience_years,
++            'technician_profile_id' => $e->technicianProfile?->id,
+             'specialties' => $e->technicianProfile?->specialties->map->only(['id', 'name', 'is_active']) ?? [],
+             'status' => $e->status,
+             'joined_at' => $e->created_at?->toIso8601String(),
+diff --git a/backend/app/Http/Controllers/Api/AdminWorkforceHistoryController.php b/backend/app/Http/Controllers/Api/AdminWorkforceHistoryController.php
+new file mode 100644
+index 0000000..d9e211c
+--- /dev/null
++++ b/backend/app/Http/Controllers/Api/AdminWorkforceHistoryController.php
+@@ -0,0 +1,206 @@
++<?php
++
++namespace App\Http\Controllers\Api;
++
++use App\Http\Controllers\Controller;
++use App\Models\Service;
++use App\Models\TechnicianProfile;
++use App\Models\Vehicle;
++use App\Models\WorkItemAssignment;
++use App\Models\WorkItemAssignmentEvent;
++use App\Services\WorkforceHistoryService;
++use Illuminate\Database\Query\Builder;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Pagination\LengthAwarePaginator;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Validation\Rule;
++use stdClass;
++
++class AdminWorkforceHistoryController extends Controller
++{
++    public function __construct(private readonly WorkforceHistoryService $history) {}
++
++    public function vehicles(Request $request): JsonResponse
++    {
++        $filters = $this->filters($request);
++        $rows = $this->history->rows($filters);
++        $page = $this->groupPage($this->history->totals($rows)
++            ->selectRaw('vehicle_id, MAX(license_plate) as license_plate, MAX(brand) as brand, MAX(model) as model,
++                MAX(customer_name) as customer_name, MAX(vehicle_deleted_at) as deleted_at')
++            ->groupBy('vehicle_id')->orderByDesc('latest_record_at')->orderByDesc('vehicle_id'), $filters, 'vehicle_id')
++            ->through(fn (stdClass $row) => [
++                ...$this->history->formatTotals($row),
++                'id' => (int) $row->vehicle_id,
++                'license_plate' => $row->license_plate,
++                'brand' => $row->brand,
++                'model' => $row->model,
++                'customer_name' => $row->customer_name,
++                'is_deleted' => $row->deleted_at !== null,
++            ]);
++
++        return response()->json($this->result($page));
++    }
++
++    public function technicians(Request $request): JsonResponse
++    {
++        $filters = $this->filters($request);
++        $page = $this->groupPage($this->history->totals($this->history->rows($filters))->selectRaw('technician_id')
++            ->groupBy('technician_id')->orderByDesc('latest_record_at')->orderByDesc('technician_id'), $filters, 'technician_id');
++        $profiles = TechnicianProfile::query()->with(['employee:id,full_name,status', 'specialties:id,name,is_active'])
++            ->whereKey(collect($page->items())->pluck('technician_id')->all())->get()->keyBy('id');
++        $page->through(fn (stdClass $row) => $this->history->formatTotals($row) + $this->technicianData($profiles[$row->technician_id]));
++
++        return response()->json($this->result($page));
++    }
++
++    public function vehicle(Request $request, string $vehicle): JsonResponse
++    {
++        $filters = $this->filters($request);
++        $record = Vehicle::withTrashed()->with(['model.brand', 'customer' => fn ($customer) => $customer->withTrashed()])->findOrFail($vehicle);
++
++        return $this->detail($this->history->rows($filters, vehicle: $record->id), $filters, [
++            'id' => $record->id,
++            'license_plate' => $record->license_plate,
++            'vin' => $record->vin,
++            'brand' => $record->model?->brand?->name,
++            'model' => $record->model?->name,
++            'customer_name' => $record->customer?->full_name,
++            'is_deleted' => $record->trashed(),
++        ]);
++    }
++
++    public function technician(Request $request, string $technician): JsonResponse
++    {
++        $filters = $this->filters($request);
++        $record = TechnicianProfile::query()->with(['employee:id,full_name,status', 'specialties:id,name,is_active'])->findOrFail($technician);
++
++        return $this->detail($this->history->rows($filters, technician: $record->id), $filters, $this->technicianData($record));
++    }
++
++    public function summary(Request $request): JsonResponse
++    {
++        $filters = $this->filters($request);
++
++        return response()->json(['data' => $this->history->formatTotals($this->history->totals($this->history->rows($filters))->first())]);
++    }
++
++    public function options(): JsonResponse
++    {
++        return response()->json([
++            'technicians' => TechnicianProfile::query()->join('employees', 'employees.id', '=', 'technician_profiles.employee_id')
++                ->orderBy('employees.full_name')->orderBy('technician_profiles.id')
++                ->get(['technician_profiles.id', 'employees.full_name as name']),
++            'services' => Service::query()->orderBy('name')->orderBy('id')->get(['id', 'name']),
++        ]);
++    }
++
++    public function events(Request $request, string $assignment): JsonResponse
++    {
++        $filters = $request->validate($this->pageRules());
++        $record = WorkItemAssignment::query()->findOrFail($assignment);
++        $page = $this->page(DB::table('work_item_assignment_events')->where('assignment_id', $record->id)
++            ->orderByDesc('occurred_at')->orderByDesc('id'), $filters)
++            ->through(fn (stdClass $row) => $this->eventData($row));
++
++        return response()->json($this->result($page));
++    }
++
++    private function eventData(stdClass $row): array
++    {
++        $event = (new WorkItemAssignmentEvent)->newFromBuilder((array) $row);
++
++        return [
++            'id' => $event->id,
++            'assignment_id' => $event->assignment_id,
++            'actor_id' => $event->actor_id,
++            'event_type' => $event->event_type,
++            'occurred_at' => $event->occurred_at?->toISOString(),
++            'reason' => $event->reason,
++            'old_values' => $event->old_values,
++            'new_values' => $event->new_values,
++        ];
++    }
++
++    private function detail(Builder $rows, array $filters, array $entity): JsonResponse
++    {
++        $summary = $this->history->formatTotals($this->history->totals(clone $rows)->first());
++        $number = (int) ($filters['page'] ?? 1);
++        $size = (int) ($filters['per_page'] ?? 15);
++        $ordered = $rows->orderByDesc('reference_at')->orderByDesc('work_item_id')->orderByDesc('assignment_id');
++        $pageRows = DB::query()->fromSub($ordered->forPage($number, $size), 'page_rows')->select('page_rows.*')
++            ->orderByDesc('reference_at')->orderByDesc('work_item_id')->orderByDesc('assignment_id');
++        if (trim($filters['search'] ?? '') === '' && ($filters['source'] ?? null) !== 'LEGACY') {
++            $pageRows->selectSub(DB::table('work_item_assignment_events')->select('new_values')
++                ->whereColumn('assignment_id', 'page_rows.assignment_id')->where('event_type', 'ASSIGNED')->orderBy('id')->limit(1), 'page_snapshot');
++        }
++        $page = new LengthAwarePaginator($pageRows->get(), $summary['records'], $size, $number);
++        $page->through(fn (stdClass $row) => $this->history->detail($row));
++
++        return response()->json(['entity' => $entity, 'summary' => $summary] + $this->result($page));
++    }
++
++    private function technicianData(TechnicianProfile $record): array
++    {
++        return [
++            'id' => $record->id,
++            'employee_id' => $record->employee_id,
++            'name' => $record->employee?->full_name,
++            'employee_status' => $record->employee?->status,
++            'level' => $record->level,
++            'experience_years' => $record->experience_years,
++            'specialties' => $record->specialties->map->only(['id', 'name', 'is_active'])->values(),
++        ];
++    }
++
++    private function filters(Request $request): array
++    {
++        return $request->validate([
++            ...$this->pageRules(),
++            'search' => ['nullable', 'string', 'max:120'],
++            'date_from' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:1000-01-02', 'before_or_equal:9999-12-30'],
++            'date_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:1000-01-02', 'before_or_equal:9999-12-30', ...($request->filled('date_from') ? ['after_or_equal:date_from'] : [])],
++            'technician_id' => ['nullable', 'integer', 'min:1', 'exists:technician_profiles,id'],
++            'service_id' => ['nullable', 'integer', 'min:1', 'exists:services,id'],
++            'role' => ['nullable', 'string', Rule::in(['LEAD', 'ASSISTANT'])],
++            'status' => ['nullable', 'string', Rule::in(['ASSIGNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'REPLACED', 'RELEASED'])],
++            'participation' => ['nullable', 'string', Rule::in(['STARTED', 'NOT_STARTED'])],
++            'source' => ['nullable', 'string', Rule::in(['SYSTEM', 'LEGACY'])],
++        ]);
++    }
++
++    private function pageRules(): array
++    {
++        return [
++            'page' => ['sometimes', 'required', 'integer', 'between:1,1000000'],
++            'per_page' => ['sometimes', 'required', 'integer', 'between:1,100'],
++        ];
++    }
++
++    private function groupPage(Builder $query, array $filters, string $column): LengthAwarePaginator
++    {
++        $page = (int) ($filters['page'] ?? 1);
++        $size = (int) ($filters['per_page'] ?? 15);
++        $rows = $query->selectRaw('COUNT(*) OVER () as matched_groups')->forPage($page, $size)->get();
++        $total = $rows->first()?->matched_groups ?? ($page === 1 ? 0
++            : DB::query()->fromSub($this->history->rows($filters, metrics: false), 'matching')->distinct()->count($column));
++
++        return new LengthAwarePaginator($rows, (int) $total, $size, $page);
++    }
++
++    private function page(Builder $query, array $filters): LengthAwarePaginator
++    {
++        return $query->paginate($filters['per_page'] ?? 15, page: $filters['page'] ?? 1);
++    }
++
++    private function result(LengthAwarePaginator $page): array
++    {
++        return [
++            'data' => $page->items(),
++            'meta' => [
++                'current_page' => $page->currentPage(), 'last_page' => $page->lastPage(),
++                'per_page' => $page->perPage(), 'total' => $page->total(),
++            ],
++        ];
++    }
++}
+diff --git a/backend/app/Services/WorkItemAssignmentService.php b/backend/app/Services/WorkItemAssignmentService.php
+index 39b0b87..6ac448b 100644
+--- a/backend/app/Services/WorkItemAssignmentService.php
++++ b/backend/app/Services/WorkItemAssignmentService.php
+@@ -70,7 +70,11 @@ public function save(WorkItem $item, Account $actor, array $data, CarbonImmutabl
+                 'note' => $data['note'] ?? null,
+             ]);
+             $assignment->setRelation('workItem', $item)->setRelation('technician', $technician);
+-            $this->event($assignment, 'ASSIGNED', $actor, null, $data['note'] ?? null);
++            $legacy = $role === Staffing::LEAD && $item->technician_id !== null && $previous === null
++                && ! $item->staffAssignments()->whereKeyNot($assignment->id)->exists()
++                ? ['legacy_technician_id' => $item->technician_id, 'legacy_technician_name' => $item->technician?->employee?->full_name]
++                : null;
++            $this->event($assignment, 'ASSIGNED', $actor, $legacy, $data['note'] ?? null);
+             if ($role === Staffing::LEAD) {
+                 $item->update(['technician_id' => $technician->id]);
+             }
+diff --git a/backend/app/Services/WorkforceHistoryService.php b/backend/app/Services/WorkforceHistoryService.php
+new file mode 100644
+index 0000000..7ddcbd4
+--- /dev/null
++++ b/backend/app/Services/WorkforceHistoryService.php
+@@ -0,0 +1,251 @@
++<?php
++
++namespace App\Services;
++
++use App\Support\GarageDay;
++use Illuminate\Database\Query\Builder;
++use Illuminate\Support\Carbon;
++use Illuminate\Support\Facades\DB;
++use stdClass;
++
++class WorkforceHistoryService
++{
++    public function rows(array $filters, ?int $vehicle = null, ?int $technician = null, bool $metrics = true): Builder
++    {
++        $new = DB::table('work_item_assignments')->selectRaw(
++            "id as assignment_id, work_item_id, technician_id, role, status, planned_start, planned_end,
++            assigned_at, started_at, ended_at, 'SYSTEM' as source, NULL as legacy_name"
++        );
++        $legacy = DB::table('work_items as old')->whereNotNull('old.technician_id')
++            ->whereNotExists(fn (Builder $q) => $q->selectRaw('1')->from('work_item_assignments as existing')->whereColumn('existing.work_item_id', 'old.id'))
++            ->selectRaw("NULL as assignment_id, old.id as work_item_id, old.technician_id, NULL as role, NULL as status,
++                NULL as planned_start, NULL as planned_end, NULL as assigned_at, NULL as started_at, NULL as ended_at, 'LEGACY' as source, NULL as legacy_name");
++        $historical = DB::table('work_item_assignment_events as evidence')
++            ->join('work_item_assignments as linked', 'linked.id', '=', 'evidence.assignment_id')
++            ->where('evidence.event_type', 'ASSIGNED')->whereNotNull('evidence.old_values->legacy_technician_id');
++        $grammar = $historical->getGrammar();
++        $idType = DB::getDriverName() === 'sqlite' ? 'INTEGER' : 'UNSIGNED';
++        $legacyId = 'CAST('.$grammar->wrap('evidence.old_values->legacy_technician_id').' AS '.$idType.')';
++        $legacyName = $grammar->wrap('evidence.old_values->legacy_technician_name');
++        $historical->selectRaw("NULL as assignment_id, linked.work_item_id, {$legacyId} as technician_id, NULL as role, NULL as status,
++            NULL as planned_start, NULL as planned_end, NULL as assigned_at, NULL as started_at, NULL as ended_at, 'LEGACY' as source,
++            NULLIF({$legacyName}, 'null') as legacy_name")->distinct();
++
++        $source = match ($filters['source'] ?? null) {
++            'SYSTEM' => $new,
++            'LEGACY' => $legacy->unionAll($historical),
++            default => isset($filters['role']) || isset($filters['status']) || isset($filters['participation'])
++                ? $new
++                : $new->unionAll($legacy)->unionAll($historical),
++        };
++
++        $searching = isset($filters['search']) && trim($filters['search']) !== '';
++        $searchSnapshots = $searching && ($filters['source'] ?? null) !== 'LEGACY';
++
++        $rows = DB::query()->fromSub($source, 'log')
++            ->join('work_items as item', 'item.id', '=', 'log.work_item_id')
++            ->join('repair_orders as ro', 'ro.id', '=', 'item.repair_order_id')
++            ->join('vehicles as car', 'car.id', '=', 'ro.vehicle_id')
++            ->leftJoin('customers as customer', 'customer.id', '=', 'ro.customer_id')
++            ->leftJoin('customers as owner', 'owner.id', '=', 'car.customer_id')
++            ->leftJoin('vehicle_models as model', 'model.id', '=', 'car.model_id')
++            ->leftJoin('vehicle_brands as brand', 'brand.id', '=', 'model.brand_id')
++            ->join('technician_profiles as profile', 'profile.id', '=', 'log.technician_id')
++            ->join('employees as employee', 'employee.id', '=', 'profile.employee_id')
++            ->leftJoin('services as service', 'service.id', '=', 'item.service_id')
++            ->select([
++                'log.*', 'ro.id as repair_order_id', 'ro.repair_order_code', 'ro.status as order_status',
++                'car.id as vehicle_id', 'car.license_plate', 'car.vin', 'car.deleted_at as vehicle_deleted_at',
++                'brand.name as brand', 'model.name as model', 'owner.full_name as customer_name',
++                'item.status as item_status', 'item.description as item_description', 'item.service_id',
++                'employee.id as employee_id', 'employee.full_name as technician_name', 'employee.status as employee_status',
++                'profile.level', 'profile.experience_years', 'service.name as service_name', 'customer.full_name as order_customer_name',
++            ])
++            ->selectRaw('COALESCE(log.started_at, log.assigned_at, ro.received_at) as reference_at');
++
++        if ($searchSnapshots) {
++            $snapshots = DB::table('work_item_assignment_events')->where('event_type', 'ASSIGNED')
++                ->selectRaw('assignment_id, MIN(id) as event_id')->groupBy('assignment_id');
++            $rows->leftJoinSub($snapshots, 'initial_event', 'initial_event.assignment_id', '=', 'log.assignment_id')
++                ->leftJoin('work_item_assignment_events as recorded', 'recorded.id', '=', 'initial_event.event_id')
++                ->addSelect('recorded.new_values as snapshot');
++        } else {
++            $rows->selectRaw('NULL as snapshot');
++        }
++
++        foreach (['technician_id' => 'log.technician_id', 'service_id' => 'item.service_id', 'role' => 'log.role', 'status' => 'log.status'] as $filter => $column) {
++            if (isset($filters[$filter])) {
++                $rows->where($column, $filters[$filter]);
++            }
++        }
++        if ($vehicle !== null) {
++            $rows->where('car.id', $vehicle);
++        }
++        if ($technician !== null) {
++            $rows->where('profile.id', $technician);
++        }
++        if (isset($filters['participation'])) {
++            if ($filters['participation'] === 'STARTED') {
++                $rows->whereNotNull('log.started_at');
++            } else {
++                $rows->whereNull('log.started_at')->where('log.source', 'SYSTEM');
++            }
++        }
++
++        if ($searching) {
++            $term = '%'.strtr(trim($filters['search']), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
++            $rows->where(function (Builder $q) use ($term, $searchSnapshots): void {
++                foreach (['car.license_plate', 'car.vin', 'customer.full_name', 'customer.phone', 'ro.repair_order_code',
++                    'owner.full_name', 'owner.phone', 'employee.full_name', 'service.name', 'log.legacy_name'] as $column) {
++                    $q->orWhereRaw("{$column} LIKE ? ESCAPE '!'", [$term]);
++                }
++                if ($searchSnapshots) {
++                    foreach (['technician_name', 'service_name'] as $key) {
++                        $column = $q->getGrammar()->wrap('recorded.new_values->'.$key);
++                        $q->orWhereRaw("{$column} LIKE ? ESCAPE '!'", [$term]);
++                    }
++                }
++            });
++        }
++
++        $lower = isset($filters['date_from']) ? GarageDay::start($filters['date_from'])->toDateTimeString() : '1000-01-01 00:00:00';
++        $upper = isset($filters['date_to']) ? GarageDay::start($filters['date_to'])->addDay()->toDateTimeString() : '9999-12-31 23:59:59';
++        $now = now()->utc()->toDateTimeString();
++        if (isset($filters['date_from']) || isset($filters['date_to'])) {
++            $rows->where(function (Builder $q) use ($lower, $upper, $now): void {
++                $q->whereBetween(DB::raw('COALESCE(log.started_at, log.assigned_at, ro.received_at)'), [$lower, $upper])
++                    ->whereRaw('COALESCE(log.started_at, log.assigned_at, ro.received_at) < ?', [$upper])
++                    ->orWhere(fn (Builder $interval) => $interval->where('log.started_at', '<', $lower)
++                        ->whereRaw('COALESCE(log.ended_at, ?) > ?', [$now, $lower]));
++            });
++        }
++
++        if (! $metrics) {
++            return $rows;
++        }
++
++        $window = DB::query()->fromSub($rows, 'raw_log')->select('raw_log.*')
++            ->selectRaw('CASE WHEN started_at < ? THEN ? ELSE started_at END as clipped_start', [$lower, $lower])
++            ->selectRaw('CASE WHEN COALESCE(ended_at, ?) > ? THEN ? ELSE COALESCE(ended_at, ?) END as clipped_end', [$now, $upper, $upper, $now]);
++        $seconds = DB::getDriverName() === 'sqlite'
++            ? "(CAST(strftime('%s', clipped_end) AS INTEGER) - CAST(strftime('%s', clipped_start) AS INTEGER))"
++            : 'TIMESTAMPDIFF(SECOND, clipped_start, clipped_end)';
++
++        $result = DB::query()->fromSub($window, 'period_log')->select('period_log.*')
++            ->selectRaw("CASE WHEN ended_at IS NOT NULL AND started_at IS NOT NULL AND ended_at <= ? AND clipped_end >= clipped_start THEN {$seconds} END as actual_seconds", [$now])
++            ->selectRaw('CASE WHEN ended_at IS NOT NULL AND (started_at IS NULL OR ended_at < started_at OR ended_at > ?) THEN 1 ELSE 0 END as invalid_interval', [$now]);
++
++        if (($filters['source'] ?? null) === 'LEGACY') {
++            return $result->selectRaw('0 as overlaps');
++        }
++
++        return $result->leftJoinSub($this->overlapScan($lower, $upper, $now, $technician ?? $filters['technician_id'] ?? null), 'scan', 'scan.id', '=', 'period_log.assignment_id')
++            ->selectRaw('CASE WHEN scan.active_at_start > 1 OR scan.next_start < period_log.clipped_end THEN 1 ELSE 0 END as overlaps');
++    }
++
++    private function overlapScan(string $lower, string $upper, string $now, ?int $technician): Builder
++    {
++        // Include otherwise filtered-out assignments so a conflict on another vehicle remains visible.
++        $intervals = DB::table('work_item_assignments')->select('id', 'technician_id')
++            ->where('started_at', '<', $upper)
++            ->whereRaw('COALESCE(ended_at, ?) > ?', [$now, $lower])
++            ->whereRaw('COALESCE(ended_at, ?) > started_at', [$now])
++            ->where(fn (Builder $q) => $q->whereNull('ended_at')->orWhere('ended_at', '<=', $now))
++            ->selectRaw('CASE WHEN started_at < ? THEN ? ELSE started_at END as window_start', [$lower, $lower])
++            ->selectRaw('CASE WHEN COALESCE(ended_at, ?) > ? THEN ? ELSE COALESCE(ended_at, ?) END as window_end', [$now, $upper, $upper, $now]);
++        if ($technician !== null) {
++            $intervals->where('technician_id', $technician);
++        }
++
++        $starts = DB::query()->fromSub(clone $intervals, 'starts')->selectRaw('id, technician_id, window_start as stamp, 1 as delta');
++        $ends = DB::query()->fromSub($intervals, 'ends')->selectRaw('id, technician_id, window_end as stamp, -1 as delta');
++        // At equal timestamps, close old intervals before starting new ones.
++        $sweep = DB::query()->fromSub($starts->unionAll($ends), 'endpoints')->select('endpoints.*')
++            ->selectRaw('SUM(delta) OVER (
++                PARTITION BY technician_id ORDER BY stamp, delta, id ROWS UNBOUNDED PRECEDING
++            ) as active_at_start');
++
++        return DB::query()->fromSub($sweep, 'sweep')->where('delta', 1)->select('id', 'active_at_start')
++            ->selectRaw('LEAD(stamp) OVER (PARTITION BY technician_id ORDER BY stamp, id) as next_start');
++    }
++
++    public function totals(Builder $rows): Builder
++    {
++        return DB::query()->fromSub($rows, 'history')->selectRaw("
++            COUNT(*) as records,
++            COUNT(DISTINCT CASE WHEN started_at IS NOT NULL THEN vehicle_id END) as participated_vehicles,
++            COUNT(DISTINCT vehicle_id) as vehicles,
++            COUNT(DISTINCT repair_order_id) as orders,
++            COUNT(DISTINCT CASE WHEN started_at IS NOT NULL THEN repair_order_id END) as participated_orders,
++            COUNT(DISTINCT work_item_id) as items,
++            COUNT(DISTINCT CASE WHEN started_at IS NOT NULL THEN work_item_id END) as participated_items,
++            COUNT(DISTINCT CASE WHEN started_at IS NOT NULL THEN technician_id END) as technicians,
++            COUNT(DISTINCT CASE WHEN started_at IS NOT NULL AND item_status = 'COMPLETED' THEN work_item_id END) as completed_items,
++            COUNT(CASE WHEN started_at IS NOT NULL AND status = 'COMPLETED' THEN 1 END) as completed_assignments,
++            COUNT(CASE WHEN started_at IS NOT NULL AND role = 'LEAD' THEN 1 END) as lead_count,
++            COUNT(CASE WHEN started_at IS NOT NULL AND role = 'ASSISTANT' THEN 1 END) as assistant_count,
++            SUM(CASE WHEN overlaps = 0 THEN actual_seconds END) as actual_seconds,
++            COUNT(CASE WHEN overlaps = 1 THEN 1 END) as overlaps_count,
++            COUNT(CASE WHEN invalid_interval = 1 THEN 1 END) as invalid_count,
++            MAX(started_at) as last_participation_at,
++            MAX(reference_at) as latest_record_at
++        ");
++    }
++
++    public function formatTotals(stdClass $row): array
++    {
++        $result = [];
++        foreach (['records', 'vehicles', 'participated_vehicles', 'orders', 'participated_orders', 'items', 'participated_items',
++            'technicians', 'completed_items', 'completed_assignments', 'lead_count', 'assistant_count', 'overlaps_count', 'invalid_count'] as $field) {
++            $result[$field] = (int) $row->{$field};
++        }
++
++        return $result + [
++            'actual_seconds' => $row->actual_seconds === null ? null : (int) $row->actual_seconds,
++            'last_participation_at' => $this->date($row->last_participation_at),
++        ];
++    }
++
++    public function detail(stdClass $row): array
++    {
++        $snapshot = json_decode($row->page_snapshot ?? $row->snapshot ?? '{}', true) ?? [];
++
++        return [
++            'assignment_id' => $row->assignment_id === null ? null : (int) $row->assignment_id,
++            'work_item_id' => (int) $row->work_item_id,
++            'repair_order_id' => (int) $row->repair_order_id,
++            'repair_order_code' => $row->repair_order_code,
++            'order_status' => $row->order_status,
++            'item_status' => $row->item_status,
++            'vehicle_id' => (int) $row->vehicle_id,
++            'license_plate' => $row->license_plate,
++            'technician_id' => (int) $row->technician_id,
++            'source' => $row->source,
++            'role' => $row->role,
++            'status' => $row->status,
++            'technician_name' => $snapshot['technician_name'] ?? $row->legacy_name ?? $row->technician_name,
++            'order_customer_name' => $row->order_customer_name,
++            'service_name' => $snapshot['service_name'] ?? $row->service_name,
++            'item_description' => $snapshot['work_item_description'] ?? $row->item_description,
++            'historical_labels' => [
++                'technician' => isset($snapshot['technician_name']) || $row->legacy_name !== null,
++                'service' => isset($snapshot['service_name']),
++                'item' => isset($snapshot['work_item_description']),
++            ],
++            'planned_start' => $this->date($row->planned_start),
++            'planned_end' => $this->date($row->planned_end),
++            'assigned_at' => $this->date($row->assigned_at),
++            'started_at' => $this->date($row->started_at),
++            'ended_at' => $this->date($row->ended_at),
++            'reference_at' => $this->date($row->reference_at),
++            'actual_seconds' => $row->overlaps || $row->actual_seconds === null ? null : (int) $row->actual_seconds,
++            'overlaps' => (bool) $row->overlaps,
++            'invalid_interval' => (bool) $row->invalid_interval,
++        ];
++    }
++
++    private function date(?string $date): ?string
++    {
++        return $date === null ? null : Carbon::parse($date, 'UTC')->toISOString();
++    }
++}
+diff --git a/backend/bootstrap/app.php b/backend/bootstrap/app.php
+index ce601bb..449ce60 100644
+--- a/backend/bootstrap/app.php
++++ b/backend/bootstrap/app.php
+@@ -19,6 +19,10 @@
+     // Realtime (Reverb): xác thực kênh riêng bằng token Sanctum như mọi API → POST /api/broadcasting/auth.
+     ->withBroadcasting(__DIR__.'/../routes/channels.php', ['prefix' => 'api', 'middleware' => ['api', 'auth:sanctum']])
+     ->withMiddleware(function (Middleware $middleware): void {
++        $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->is('api/admin/workforce-history/*')
++            ? null
++            : route('login'));
++
+         $middleware->validateCsrfTokens(except: [
+             'api/*',
+             // Link xác nhận lịch từ email: chữ ký trong URL là quyền truy cập, khách không có phiên đăng nhập.
+diff --git a/backend/routes/api.php b/backend/routes/api.php
+index 5485993..8068465 100644
+--- a/backend/routes/api.php
++++ b/backend/routes/api.php
+@@ -12,6 +12,7 @@
+ use App\Http\Controllers\Api\AdminServiceController;
+ use App\Http\Controllers\Api\AdminTechnicianSpecialtyController;
+ use App\Http\Controllers\Api\AdminVehicleCatalogController;
++use App\Http\Controllers\Api\AdminWorkforceHistoryController;
+ use App\Http\Controllers\Api\AdvisorAppointmentController;
+ use App\Http\Controllers\Api\AdvisorDashboardController;
+ use App\Http\Controllers\Api\AdvisorReviewController;
+@@ -393,6 +394,16 @@
+         Route::get('admin/reports', [AdminInsightsController::class, 'reports']);
+ 
+         // Vận hành toàn xưởng: phiếu, hoá đơn, thanh toán, đánh giá, nhật ký.
++        Route::prefix('admin/workforce-history')->controller(AdminWorkforceHistoryController::class)->group(function (): void {
++            Route::get('vehicles', 'vehicles');
++            Route::get('vehicles/{vehicle}', 'vehicle')->whereNumber('vehicle');
++            Route::get('technicians', 'technicians');
++            Route::get('technicians/{technician}', 'technician')->whereNumber('technician');
++            Route::get('summary', 'summary');
++            Route::get('options', 'options');
++            Route::get('assignments/{assignment}/events', 'events')->whereNumber('assignment');
++        });
++
+         Route::controller(AdminMaintenanceHistoryController::class)->prefix('admin/maintenance-history')->group(function (): void {
+             Route::get('/', 'index');
+             Route::get('{vehicle}', 'show')->whereNumber('vehicle');
+diff --git a/backend/tests/Feature/AdminWorkforceHistoryTest.php b/backend/tests/Feature/AdminWorkforceHistoryTest.php
+new file mode 100644
+index 0000000..a79cdbe
+--- /dev/null
++++ b/backend/tests/Feature/AdminWorkforceHistoryTest.php
+@@ -0,0 +1,256 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Models\Account;
++use App\Models\Customer;
++use App\Models\Employee;
++use App\Models\RepairOrder;
++use App\Models\Service;
++use App\Models\TechnicianProfile;
++use App\Models\Vehicle;
++use App\Models\WorkingHour;
++use App\Models\WorkItem;
++use App\Models\WorkItemAssignment;
++use App\Models\WorkItemAssignmentEvent;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Carbon;
++use Tests\TestCase;
++
++class AdminWorkforceHistoryTest extends TestCase
++{
++    use RefreshDatabase;
++
++    private const URL = '/api/admin/workforce-history';
++
++    public function test_aggregates_distinct_items_and_clips_actual_intervals_at_vietnam_month_boundary(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $this->travelTo(Carbon::parse('2026-12-03 01:00:00 UTC'));
++        $order = $this->order();
++        $order->update(['status' => RepairOrder::CLOSED]);
++        $service = Service::factory()->create();
++        $item = $this->item($order, $service);
++        $item->update(['status' => 'COMPLETED']);
++        $lead = $this->technician();
++        $first = $this->assignment($item, $lead, '2026-11-30 16:30:00', '2026-11-30 17:30:00', 'REPLACED');
++        $this->assignment($item, $lead, '2026-11-30 17:30:00', '2026-11-30 17:50:00', 'CANCELLED');
++        $this->assignment($item, $this->technician(), null, null, 'CANCELLED', 'ASSISTANT');
++        $this->assignment($item, $this->technician(), '2026-12-01 02:00:00', null, 'IN_PROGRESS', 'ASSISTANT');
++        $this->assignment($this->item($order, $service), $lead, '2026-12-01 04:00:00', '2026-12-01 04:00:00');
++        foreach (['ASSIGNED', 'STARTED', 'REPLACED'] as $event) {
++            $this->event($first, $event);
++        }
++
++        $period = '?date_from=2026-12-01&date_to=2026-12-01';
++        $this->getJson(self::URL.'/vehicles/'.$order->vehicle_id.$period)
++            ->assertOk()->assertJsonPath('summary.actual_seconds', 3000)
++            ->assertJsonPath('summary.orders', 1)->assertJsonPath('summary.items', 2)
++            ->assertJsonPath('summary.technicians', 2)->assertJsonPath('summary.completed_items', 1)
++            ->assertJsonPath('summary.assistant_count', 1)->assertJsonPath('summary.lead_count', 3)
++            ->assertJsonPath('data.0.order_status', RepairOrder::CLOSED);
++        $this->getJson(self::URL.'/technicians/'.$lead->id.$period)
++            ->assertOk()->assertJsonPath('summary.participated_items', 2)->assertJsonPath('summary.records', 3);
++        $this->getJson(self::URL.'/vehicles/'.$order->vehicle_id.$period.'&participation=NOT_STARTED&status=CANCELLED&role=ASSISTANT')
++            ->assertOk()->assertJsonPath('summary.records', 1)->assertJsonPath('summary.assistant_count', 0)
++            ->assertJsonPath('summary.actual_seconds', null)->assertJsonPath('data.0.started_at', null);
++        $this->getJson(self::URL.'/vehicles'.$period)
++            ->assertOk()->assertJsonPath('data.0.last_participation_at', '2026-12-01T04:00:00.000000Z')
++            ->assertJsonPath('data.0.overlaps_count', 0)->assertJsonPath('data.0.actual_seconds', 3000);
++        $this->getJson(self::URL.'/summary?date_from=2026-11-30&date_to=2026-11-30')
++            ->assertOk()->assertJsonPath('data.actual_seconds', 1800);
++        $this->getJson(self::URL.'/assignments/'.$first->id.'/events?per_page=1&page=2')
++            ->assertOk()->assertJsonPath('meta.total', 3)->assertJsonPath('meta.current_page', 2)
++            ->assertJsonPath('data.0.event_type', 'STARTED');
++    }
++
++    public function test_snapshot_search_and_legacy_projection_preserve_deleted_and_inactive_entities(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $order = $this->order();
++        $vehicle = Vehicle::findOrFail($order->vehicle_id);
++        $vehicle->delete();
++        $service = Service::factory()->create(['name' => 'Current brakes']);
++        $tech = $this->technician();
++        $tech->employee->update(['full_name' => 'Current technician', 'status' => 'INACTIVE']);
++        $item = $this->item($order, $service);
++        $item->update(['technician_id' => $tech->id]);
++        $assignment = $this->assignment($item, $tech, '2026-12-01 02:00:00', '2026-12-01 03:00:00');
++        $this->event($assignment, 'ASSIGNED', ['technician_name' => 'Original worker', 'service_name' => 'Old brakes', 'work_item_description' => 'Old item']);
++        $legacy = $this->item($order, $service);
++        $legacy->update(['technician_id' => $tech->id, 'started_at' => '2026-12-01 06:00:00']);
++
++        foreach ([$vehicle->vin, $vehicle->license_plate, $order->repair_order_code, $order->customer->phone, $order->customer->full_name, 'Original worker', 'Old brakes'] as $term) {
++            $this->getJson(self::URL.'/vehicles?search='.rawurlencode($term))->assertOk()->assertJsonPath('meta.total', 1);
++        }
++        $this->getJson(self::URL.'/vehicles?search=%25')->assertOk()->assertJsonPath('meta.total', 0);
++        $this->getJson(self::URL.'/vehicles/'.$vehicle->id.'?source=LEGACY')
++            ->assertOk()->assertJsonPath('summary.records', 1)->assertJsonPath('summary.technicians', 0)
++            ->assertJsonPath('data.0.work_item_id', $legacy->id)->assertJsonPath('data.0.role', null)
++            ->assertJsonPath('data.0.started_at', null)->assertJsonPath('summary.actual_seconds', null);
++        $this->getJson(self::URL.'/technicians/'.$tech->id.'?source=SYSTEM&role=LEAD&status=COMPLETED&participation=STARTED&service_id='.$service->id)
++            ->assertOk()->assertJsonPath('entity.employee_status', 'INACTIVE')->assertJsonPath('meta.total', 1)
++            ->assertJsonPath('data.0.technician_name', 'Original worker')->assertJsonPath('data.0.service_name', 'Old brakes')
++            ->assertJsonPath('data.0.item_description', 'Old item')->assertJsonPath('data.0.historical_labels.technician', true);
++        $this->getJson(self::URL.'/technicians?per_page=1')->assertOk()->assertJsonPath('meta.total', 1);
++        $this->getJson(self::URL.'/technicians?per_page=1&page=2')->assertOk()->assertJsonPath('meta.total', 1)
++            ->assertJsonPath('meta.current_page', 2)->assertJsonCount(0, 'data');
++    }
++
++    public function test_overlap_is_flagged_across_vehicles_and_distinguished_from_negative_and_zero_intervals(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $order = $this->order();
++        $other = $this->order();
++        $service = Service::factory()->create();
++        $item = $this->item($order, $service);
++        $tech = $this->technician();
++        $this->assignment($item, $tech, '2026-12-01 02:00:00', '2026-12-01 03:00:00');
++        $this->assignment($this->item($other, $service), $tech, '2026-12-01 02:30:00', '2026-12-01 04:00:00');
++        $this->assignment($item, $tech, '2026-12-01 05:00:00', '2026-12-01 04:45:00');
++        $this->assignment($item, $tech, '2026-12-01 06:00:00', '2026-12-01 06:00:00');
++
++        $this->getJson(self::URL.'/vehicles/'.$order->vehicle_id.'?per_page=1&page=2')
++            ->assertOk()->assertJsonPath('summary.overlaps_count', 1)->assertJsonPath('summary.invalid_count', 1)
++            ->assertJsonPath('summary.actual_seconds', 0)->assertJsonPath('meta.total', 3)
++            ->assertJsonPath('data.0.invalid_interval', true)->assertJsonPath('data.0.actual_seconds', null);
++        $this->getJson(self::URL.'/summary')->assertOk()->assertJsonPath('data.vehicles', 2)
++            ->assertJsonPath('data.overlaps_count', 2)->assertJsonPath('data.actual_seconds', 0);
++    }
++
++    public function test_first_system_assignment_preserves_legacy_link_and_work_order_customer(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $this->travelTo(Carbon::parse('2026-12-07 01:00:00 UTC'));
++        WorkingHour::query()->create(['day_of_week' => 1, 'open_time' => '08:00', 'close_time' => '17:00', 'is_active' => true]);
++        $order = $this->order();
++        $priorOwner = $order->customer->full_name;
++        $newOwner = Customer::factory()->create(['full_name' => 'New vehicle owner']);
++        Vehicle::findOrFail($order->vehicle_id)->update(['customer_id' => $newOwner->id]);
++        $service = Service::factory()->create(['specialty_requirements_configured' => true]);
++        $item = $this->item($order, $service);
++        $legacy = $this->technician();
++        $legacy->employee->update(['full_name' => 'Recorded legacy worker']);
++        $replacement = $this->technician();
++        $replacement->update(['is_available' => true]);
++        $replacement->employee->update(['status' => 'ACTIVE']);
++        $item->update(['technician_id' => $legacy->id, 'standard_minutes' => 30]);
++
++        $this->postJson('/api/work-items/'.$item->id.'/staff-assignments', [
++            'role' => 'LEAD', 'technician_id' => $replacement->id,
++            'planned_start' => '2026-12-07T09:00', 'planned_end' => '2026-12-07T09:30',
++        ])->assertCreated();
++        $this->assertSame($replacement->id, $item->refresh()->technician_id);
++        $legacy->employee->update(['full_name' => 'Updated worker name', 'status' => 'INACTIVE']);
++
++        $this->getJson(self::URL.'/vehicles/'.$order->vehicle_id)
++            ->assertOk()->assertJsonPath('entity.customer_name', 'New vehicle owner')
++            ->assertJsonPath('summary.records', 2)->assertJsonPath('summary.items', 1)->assertJsonPath('summary.actual_seconds', null);
++        $this->getJson(self::URL.'/vehicles/'.$order->vehicle_id.'?source=LEGACY&search=Recorded%20legacy%20worker')
++            ->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.technician_id', $legacy->id)
++            ->assertJsonPath('data.0.technician_name', 'Recorded legacy worker')->assertJsonPath('data.0.historical_labels.technician', true)
++            ->assertJsonPath('data.0.order_customer_name', $priorOwner)->assertJsonPath('data.0.role', null)
++            ->assertJsonPath('data.0.assignment_id', null)->assertJsonPath('data.0.started_at', null);
++        $this->getJson(self::URL.'/technicians/'.$legacy->id.'?source=LEGACY')
++            ->assertOk()->assertJsonPath('summary.records', 1)->assertJsonPath('summary.participated_items', 0);
++    }
++
++    public function test_year_boundary_and_anomalies_have_consistent_row_and_summary_hours(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $this->travelTo(Carbon::parse('2027-01-02 00:00:00 UTC'));
++        $order = $this->order();
++        $service = Service::factory()->create();
++        $item = $this->item($order, $service);
++        $tech = $this->technician();
++        $this->assignment($item, $tech, '2026-12-31 16:00:00', '2026-12-31 18:00:00');
++        $other = $this->order();
++        $this->assignment($this->item($other, $service), $tech, '2026-12-31 15:30:00', '2026-12-31 16:30:00', 'REPLACED');
++        $this->assignment($item, $this->technician(), '2027-01-01 03:00:00', '2027-01-03 03:00:00');
++        $this->assignment($item, $this->technician(), null, '2027-01-01 03:00:00');
++        $item->update(['service_id' => null]);
++
++        $url = self::URL.'/vehicles/'.$order->vehicle_id;
++        $this->getJson($url.'?date_from=2026-12-31&date_to=2026-12-31&status=COMPLETED&per_page=1')
++            ->assertOk()->assertJsonPath('summary.overlaps_count', 1)->assertJsonPath('summary.actual_seconds', null)
++            ->assertJsonPath('data.0.overlaps', true)->assertJsonPath('data.0.actual_seconds', null);
++        $this->getJson($url.'?date_from=2027-01-01&date_to=2027-01-01')
++            ->assertOk()->assertJsonPath('summary.actual_seconds', 3600)->assertJsonPath('summary.overlaps_count', 0)
++            ->assertJsonPath('summary.invalid_count', 1)->assertJsonPath('summary.completed_items', 0)
++            ->assertJsonPath('summary.completed_assignments', 2)->assertJsonPath('data.0.actual_seconds', null)
++            ->assertJsonPath('data.1.service_name', null)->assertJsonPath('data.1.historical_labels.service', false);
++    }
++
++    public function test_access_validation_and_empty_results(): void
++    {
++        $urls = ['/summary', '/options', '/vehicles', '/vehicles/999', '/technicians', '/technicians/999', '/assignments/999/events'];
++        foreach ($urls as $url) {
++            $this->getJson(self::URL.$url)->assertUnauthorized()->assertJsonMissingPath('data');
++            $this->get(self::URL.$url)->assertUnauthorized()->assertJsonPath('code', 'UNAUTHENTICATED');
++        }
++        foreach (['customer', 'advisor', 'technician'] as $role) {
++            $this->actingAs(Account::factory()->{$role}()->create());
++            foreach ($urls as $url) {
++                $this->getJson(self::URL.$url)->assertForbidden();
++            }
++        }
++        $this->actingAs(Account::factory()->admin()->create(['status' => Account::STATUS_LOCKED]));
++        foreach ($urls as $url) {
++            $this->getJson(self::URL.$url)->assertForbidden()->assertJsonMissingPath('data');
++        }
++        $this->actingAs(Account::factory()->admin()->create());
++        $this->getJson(self::URL.'/vehicles?role=INVALID&date_to=2026-02-31&per_page=101')->assertUnprocessable()
++            ->assertJsonValidationErrors(['role', 'date_to', 'per_page']);
++        $this->getJson(self::URL.'/vehicles?date_from=2026-12-02&date_to=2026-12-01')->assertUnprocessable()
++            ->assertJsonValidationErrors('date_to');
++        foreach (['/vehicles/999', '/technicians/999', '/assignments/999/events'] as $url) {
++            $this->getJson(self::URL.$url)->assertNotFound()->assertJsonMissingPath('trace');
++        }
++        $this->getJson(self::URL.'/summary?date_from=0999-01-01&date_to=9999-12-31')->assertUnprocessable()
++            ->assertJsonValidationErrors(['date_from', 'date_to']);
++        $this->getJson(self::URL.'/options')->assertOk()->assertJsonStructure(['technicians', 'services']);
++        $this->getJson(self::URL.'/summary')->assertOk()->assertJsonPath('data.records', 0)->assertJsonPath('data.actual_seconds', null);
++        $this->getJson(self::URL.'/vehicles')->assertOk()->assertJsonCount(0, 'data');
++    }
++
++    private function order(): RepairOrder
++    {
++        $customer = Customer::factory()->create();
++
++        return RepairOrder::query()->create([
++            'repair_order_code' => fake()->unique()->regexify('QA-[A-Z0-9]{10}'),
++            'customer_id' => $customer->id, 'vehicle_id' => Vehicle::factory()->create(['customer_id' => $customer->id])->id,
++            'advisor_id' => Employee::factory()->create()->id, 'status' => RepairOrder::IN_PROGRESS,
++        ]);
++    }
++
++    private function item(RepairOrder $order, Service $service): WorkItem
++    {
++        return $order->workItems()->create(['service_id' => $service->id, 'description' => 'QA service step']);
++    }
++
++    private function technician(): TechnicianProfile
++    {
++        $account = Account::factory()->technician()->create();
++        $employee = Employee::factory()->create(['account_id' => $account->id]);
++
++        return TechnicianProfile::factory()->create(['employee_id' => $employee->id]);
++    }
++
++    private function assignment(WorkItem $item, TechnicianProfile $tech, ?string $start, ?string $end, string $status = 'COMPLETED', string $role = 'LEAD'): WorkItemAssignment
++    {
++        return WorkItemAssignment::query()->create([
++            'work_item_id' => $item->id, 'technician_id' => $tech->id, 'role' => $role, 'status' => $status,
++            'planned_start' => '2026-11-30 17:00:00', 'planned_end' => '2026-11-30 18:00:00',
++            'assigned_at' => '2026-11-30 17:00:00', 'started_at' => $start, 'ended_at' => $end,
++        ]);
++    }
++
++    private function event(WorkItemAssignment $assignment, string $type, array $values = []): void
++    {
++        WorkItemAssignmentEvent::query()->create([
++            'assignment_id' => $assignment->id, 'event_type' => $type, 'occurred_at' => '2026-11-30 18:00:00',
++            'new_values' => $values, 'reason' => 'QA',
++        ]);
++    }
++}
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 50527cf..2e546cf 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -62,6 +62,7 @@ import AdminServices from "./pages/admin/Services";
+ import AdminWorkingHours from "./pages/admin/WorkingHours";
+ import AdminStaff from "./pages/admin/Staff";
+ import AdminRepairOrders from "./pages/admin/RepairOrders";
++import WorkforceHistory, { WorkforceHistoryDetail } from "./pages/admin/WorkforceHistory";
+ import MaintenanceHistory, { MaintenanceVehicleHistory } from "./pages/admin/MaintenanceHistory";
+ import AdminInvoices from "./pages/admin/Invoices";
+ import AdminReviews from "./pages/admin/Reviews";
+@@ -195,6 +196,8 @@ function App() {
+       <Route path="promotions" element={<ModulePlaceholder area="Quản trị" title="Khuyến mãi" description="Mã giảm giá và chương trình ưu đãi cho khách hàng." owner="PROMO-01"/>}/>
+       <Route path="staff" element={<AdminStaff/>}/>
+       <Route path="repair-orders" element={<AdminRepairOrders/>}/>
++      <Route path="workforce-history" element={<WorkforceHistory/>}/>
++      <Route path="workforce-history/:kind/:id" element={<WorkforceHistoryDetail/>}/>
+       <Route path="maintenance-history" element={<MaintenanceHistory/>}/>
+       <Route path="maintenance-history/:vehicleId" element={<MaintenanceVehicleHistory/>}/>
+       <Route path="invoices" element={<AdminInvoices/>}/>
+diff --git a/frontend/src/layouts/navigation.ts b/frontend/src/layouts/navigation.ts
+index 6080a8d..4edad4a 100644
+--- a/frontend/src/layouts/navigation.ts
++++ b/frontend/src/layouts/navigation.ts
+@@ -43,6 +43,7 @@ export const shellNavigation: Record<ShellArea, ShellNavItem[]> = {
+     { label: "Tổng quan", path: "/admin", icon: "dashboard", group: "Điều hành" },
+     { label: "Lịch hẹn", path: "/admin/appointments", icon: "calendar", group: "Điều hành" },
+     { label: "Phiếu sửa chữa", path: "/admin/repair-orders", icon: "clipboard", group: "Điều hành" },
++    { label: "Lịch sử nhân công", path: "/admin/workforce-history", icon: "history", group: "Điều hành" },
+     { label: "Lịch sử bảo dưỡng", path: "/admin/maintenance-history", icon: "history", group: "Điều hành" },
+     { label: "Hoá đơn & thanh toán", path: "/admin/invoices", icon: "dollar", group: "Điều hành" },
+     { label: "Duyệt ngoại lệ biên bản", path: "/admin/handover-exceptions", icon: "shield", group: "Điều hành" },
+diff --git a/frontend/src/pages/admin/RepairOrders.tsx b/frontend/src/pages/admin/RepairOrders.tsx
+index 1eecdda..875e45e 100644
+--- a/frontend/src/pages/admin/RepairOrders.tsx
++++ b/frontend/src/pages/admin/RepairOrders.tsx
+@@ -1,6 +1,6 @@
+ import { useState } from "react";
+ import { WorkItemStaffingButton } from "../shared/WorkItemStaffing";
+-import { Link } from "react-router-dom";
++import { Link, useSearchParams } from "react-router-dom";
+ import { DataTable, Drawer, ErrorState, LoadingState, Pagination, SearchInput, type Column, NEWEST_FIRST, useTableSort } from "../../components/ui";
+ import { ServiceStoppedTag, StatusBadge } from "../../components/ui/Badge";
+ import { Icon } from "../../components/ui/Icon";
+@@ -25,7 +25,17 @@ export default function RepairOrders() {
+   const [search, setSearch] = useState("");
+   const [tech, setTech] = useState("all");
+   const [page, setPage] = useState(1);
+-  const [selectedId, setSelectedId] = useState<number | null>(null);
++  const [routeParams, setRouteParams] = useSearchParams();
++  const orderId = Number(routeParams.get("order"));
++  const selectedId = Number.isSafeInteger(orderId) && orderId > 0 ? orderId : null;
++  function setSelectedId(id: number | null) {
++    setRouteParams(current => {
++      const next = new URLSearchParams(current);
++      if (id === null) next.delete("order");
++      else next.set("order", String(id));
++      return next;
++    });
++  }
+   const term = useDebounced(search.trim());
+ 
+   const tableSort = useTableSort(NEWEST_FIRST, () => setPage(1));
+diff --git a/frontend/src/pages/admin/Staff.tsx b/frontend/src/pages/admin/Staff.tsx
+index a68490f..9cdc9c0 100644
+--- a/frontend/src/pages/admin/Staff.tsx
++++ b/frontend/src/pages/admin/Staff.tsx
+@@ -1,6 +1,6 @@
+ import { ToastError } from "../../components/ui/ToastError";
+ import { useState } from "react";
+-import { Link } from "react-router-dom";
++import { Link, useNavigate } from "react-router-dom";
+ import { Button, DataTable, Dropdown, Field, Input, Modal, NEWEST_FIRST, Pagination, SearchInput, Select, buttonClass, useTableSort, type Column } from "../../components/ui";
+ import { Badge } from "../../components/ui/Badge";
+ import { useAppFeedback } from "../../components/ui/feedbackContext";
+@@ -19,6 +19,7 @@ const emptyDraft: Draft = { name: "", email: "", phone: "", role: "TECHNICIAN",
+ 
+ /** Nhân sự — dữ liệu thật từ /api/admin/staff (employees + accounts + technician_profiles). */
+ export default function Staff() {
++  const navigate = useNavigate();
+   const { notify, confirm } = useAppFeedback();
+   const [search, setSearch] = useState("");
+   const [role, setRole] = useState<"all" | StaffRole>("all");
+@@ -138,6 +139,7 @@ export default function Staff() {
+           ...(s.role === "TECHNICIAN" ? [
+             { label: "Hồ sơ kỹ thuật viên", icon: "wrench" as const, onSelect: () => setProfile(s) },
+             { label: "Lịch làm việc", icon: "calendar" as const, onSelect: () => setSchedule(s) },
++            ...(s.technician_profile_id ? [{ label: "Lịch sử nhân công", icon: "history" as const, onSelect: () => navigate("/admin/workforce-history/technicians/" + s.technician_profile_id + "?tab=technicians") }] : []),
+           ] : []),
+           { label: s.status === "ACTIVE" ? "Chuyển sang nghỉ việc" : "Cho đi làm lại", icon: s.status === "ACTIVE" ? "lock" : "refresh", onSelect: () => { void toggleStatus(s); } },
+         ]}/>
+diff --git a/frontend/src/pages/admin/WorkforceHistory.tsx b/frontend/src/pages/admin/WorkforceHistory.tsx
+new file mode 100644
+index 0000000..087750a
+--- /dev/null
++++ b/frontend/src/pages/admin/WorkforceHistory.tsx
+@@ -0,0 +1,256 @@
++import { useState } from "react";
++import { Link, useParams, useSearchParams } from "react-router-dom";
++import { Button, DataTable, DateInput, EmptyState, ErrorState, LoadingState, Modal, Pagination, SearchInput, buttonClass, type Column } from "../../components/ui";
++import { StatusBadge } from "../../components/ui/Badge";
++import { type PageMeta } from "../../services/adminApi";
++import { skillLabels, useTechnicianQuery } from "../../services/adminTechnicianApi";
++import { workforceHistoryApi, type TechnicianIdentity, type VehicleIdentity, type WorkforceKind, type WorkforceRecord, type WorkforceTechnician, type WorkforceTotals, type WorkforceVehicle } from "../../services/workforceHistoryApi";
++import { AdminPage, ClearFilters, FilterSelect, InfoList, PaneSection, StatCard, Toolbar } from "./kit/AdminKit";
++import { useDebounced } from "./kit/useDebounced";
++
++const root = "/admin/workforce-history";
++const unknown = "Chưa ghi nhận";
++const dateFormat = new Intl.DateTimeFormat("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", dateStyle: "short", timeStyle: "short" });
++const hourFormat = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
++const date = (value: string | null) => value ? dateFormat.format(new Date(value)) : unknown;
++const hours = (value: number | null) => value == null ? unknown : hourFormat.format(value / 3600) + " giờ";
++const roles = { LEAD: "Thợ chính", ASSISTANT: "Thợ hỗ trợ" };
++const statuses: Record<string, string> = {
++  ASSIGNED: "Đã phân công", IN_PROGRESS: "Đang tham gia", STARTED: "Bắt đầu", COMPLETED: "Hoàn thành phần việc",
++  CANCELLED: "Đã hủy", REPLACED: "Đã thay thế", RELEASED: "Đã giải phóng",
++};
++const filters = ["search", "date_from", "date_to", "technician_id", "service_id", "role", "status", "participation", "source"];
++const all = { value: "", label: "Tất cả" };
++const listOf = (labels: Record<string, string>) => [all, ...Object.entries(labels).map(([value, label]) => ({ value, label }))];
++
++function apiParams(params: URLSearchParams, term: string, pageKey?: string) {
++  const result = new URLSearchParams();
++  for (const key of filters) {
++    const value = key === "search" ? term : params.get(key);
++    if (value) result.set(key, value);
++  }
++  const page = pageKey ? params.get(pageKey) : null;
++  if (page) result.set("page", page);
++  return result;
++}
++
++function Pager({ meta, onChange }: { meta?: PageMeta; onChange: (page: number) => void }) {
++  return meta && <Pagination page={meta.current_page} totalPages={meta.last_page} totalItems={meta.total} pageSize={meta.per_page} onChange={onChange}/>;
++}
++
++function Statistics({ totals, technician = false }: { totals: WorkforceTotals | null; technician?: boolean }) {
++  return <>
++    <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
++      <StatCard icon="car" label={technician ? "Xe đã tham gia" : "Xe có ghi nhận"} value={totals ? technician ? totals.participated_vehicles : totals.vehicles : "—"}/>
++      <StatCard icon="clipboard" label={technician ? "Phiếu đã tham gia" : "Phiếu có ghi nhận"} value={totals ? technician ? totals.participated_orders : totals.orders : "—"}/>
++      <StatCard icon="wrench" label={technician ? "Hạng mục đã tham gia" : "Hạng mục có ghi nhận"} value={totals ? technician ? totals.participated_items : totals.items : "—"}/>
++      <StatCard icon="clock" label="Giờ công thực tế trong kỳ" value={totals ? hours(totals.actual_seconds) : "—"}/>
++    </div>
++    {!!totals && (totals.overlaps_count > 0 || totals.invalid_count > 0) &&
++      <p role="status" className="mb-4 rounded-control border border-cs-border p-3 text-small text-warning-fg">
++        {totals.overlaps_count} bản ghi chồng lấn, {totals.invalid_count} bản ghi có thời gian bất thường. Những bản ghi này được loại khỏi tổng giờ công.
++      </p>}
++  </>;
++}
++
++export default function WorkforceHistory() {
++  const [params, setParams] = useSearchParams();
++  const kind: WorkforceKind = params.get("tab") === "technicians" ? "technicians" : "vehicles";
++  const search = params.get("search") ?? "";
++  const term = useDebounced(search.trim());
++  const searching = term !== search.trim();
++  const summaryQuery = apiParams(params, term);
++  const pageQuery = apiParams(params, term, "page");
++  const options = useTechnicianQuery("workforce:options", workforceHistoryApi.options);
++  const summary = useTechnicianQuery("workforce:summary:" + summaryQuery, signal => workforceHistoryApi.summary(summaryQuery, signal));
++  const change = (key: string, value: string) => {
++    setParams(previous => {
++      const next = new URLSearchParams(previous);
++      if (value) next.set(key, value);
++      else next.delete(key);
++      if (key !== "page") next.delete("page");
++      return next;
++    }, { replace: true });
++  };
++
++  return <AdminPage title="Lịch sử nhân công" description="Tra cứu phân công và thời gian tham gia theo xe hoặc kỹ thuật viên">
++    <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Cách tra cứu">
++      <Button aria-pressed={kind === "vehicles"} variant={kind === "vehicles" ? "primary" : "secondary"} onClick={() => change("tab", "")}>Theo phương tiện</Button>
++      <Button aria-pressed={kind === "technicians"} variant={kind === "technicians" ? "primary" : "secondary"} onClick={() => change("tab", "technicians")}>Theo kỹ thuật viên</Button>
++    </div>
++    <Statistics totals={searching ? null : summary.data} technician={kind === "technicians"}/>
++    {summary.error && !searching && <ErrorState compact description={summary.error} onRetry={summary.reload}/>}
++    <Toolbar>
++      <SearchInput value={search} onChange={value => change("search", value.slice(0, 120))} placeholder="Biển số, VIN, khách, phiếu, KTV, dịch vụ"/>
++      <div className="grid grid-cols-2 gap-2">
++        <FieldDate label="Từ ngày" value={params.get("date_from") ?? ""} max={params.get("date_to") ?? undefined} onChange={value => change("date_from", value)}/>
++        <FieldDate label="Đến ngày" value={params.get("date_to") ?? ""} min={params.get("date_from") ?? undefined} onChange={value => change("date_to", value)}/>
++      </div>
++      <FilterSelect label="Kỹ thuật viên" value={params.get("technician_id") ?? ""} onChange={value => change("technician_id", value)}
++        options={[all, ...(options.data?.technicians ?? []).map(row => ({ value: String(row.id), label: row.name }))]}/>
++      <FilterSelect label="Dịch vụ" value={params.get("service_id") ?? ""} onChange={value => change("service_id", value)}
++        options={[all, ...(options.data?.services ?? []).map(row => ({ value: String(row.id), label: row.name }))]}/>
++      <FilterSelect label="Vai trò" value={params.get("role") ?? ""} onChange={value => change("role", value)} options={listOf(roles)}/>
++      <FilterSelect label="Trạng thái" value={params.get("status") ?? ""} onChange={value => change("status", value)}
++        options={listOf(Object.fromEntries(Object.entries(statuses).filter(([key]) => key !== "STARTED")))}/>
++      <FilterSelect label="Tham gia" value={params.get("participation") ?? ""} onChange={value => change("participation", value)}
++        options={listOf({ STARTED: "Đã bắt đầu", NOT_STARTED: "Chưa bắt đầu" })}/>
++      <FilterSelect label="Nguồn" value={params.get("source") ?? ""} onChange={value => change("source", value)}
++        options={listOf({ SYSTEM: "Phân công hệ thống", LEGACY: "Dữ liệu cũ" })}/>
++      <ClearFilters active={filters.some(key => params.has(key))} onClear={() => setParams(kind === "technicians" ? { tab: kind } : {}, { replace: true })}/>
++    </Toolbar>
++    {options.error && <ErrorState compact description={options.error} onRetry={options.reload}/>}
++    <p className="mb-3 text-small text-cs-muted">Kỳ báo cáo dùng ngày Việt Nam. Bản ghi đã bắt đầu được lọc theo thời gian tham gia giao với kỳ. Chưa bắt đầu dùng ngày giao, dữ liệu cũ dùng ngày tiếp nhận phiếu.</p>
++    {kind === "vehicles" ? <VehicleTable params={pageQuery} back={params} searching={searching} onPage={page => change("page", String(page))}/>
++      : <TechnicianTable params={pageQuery} back={params} searching={searching} onPage={page => change("page", String(page))}/>}
++  </AdminPage>;
++}
++
++function FieldDate({ label, value, min, max, onChange }: { label: string; value: string; min?: string; max?: string; onChange: (value: string) => void }) {
++  return <label className="text-caption text-cs-muted">{label}<DateInput value={value} min={min} max={max} onChange={event => onChange(event.target.value)}/></label>;
++}
++
++function detailLink(kind: WorkforceKind, id: number, back: URLSearchParams) {
++  return { pathname: root + "/" + kind + "/" + id, search: back.toString() };
++}
++
++type TableProps = { params: URLSearchParams; back: URLSearchParams; searching: boolean; onPage: (page: number) => void };
++
++function VehicleTable({ params, back, searching, onPage }: TableProps) {
++  const result = useTechnicianQuery("workforce:vehicles:" + params, signal => workforceHistoryApi.vehicles(params, signal));
++  const columns: Column<WorkforceVehicle>[] = [
++    { key: "plate", header: "Biển số", primary: true, render: row => <b>{row.license_plate ?? unknown}{row.is_deleted && <small className="block text-cs-muted">Xe đã xóa mềm</small>}</b> },
++    { key: "vehicle", header: "Hãng / dòng xe", render: row => [row.brand, row.model].filter(Boolean).join(" ") || unknown },
++    { key: "customer", header: "Chủ xe hiện tại", render: row => row.customer_name ?? unknown },
++    { key: "orders", header: "Phiếu", render: row => row.orders },
++    { key: "items", header: "Hạng mục", render: row => row.items },
++    { key: "staff", header: "KTV đã tham gia", render: row => row.technicians },
++    { key: "hours", header: "Giờ công", render: row => hours(row.actual_seconds) },
++    { key: "last", header: "Tham gia gần nhất", render: row => date(row.last_participation_at) },
++    { key: "detail", header: "Chi tiết", render: row => <Link className={buttonClass({ size: "sm" })} to={detailLink("vehicles", row.id, back)}>Xem lịch sử</Link> },
++  ];
++  return <DataTable caption="Lịch sử nhân công theo xe" columns={columns} rows={searching ? [] : result.data?.data ?? []}
++    rowKey={row => row.id} loading={searching || result.loading} error={searching ? undefined : result.error || undefined} onRetry={result.reload}
++    footer={!searching && <Pager meta={result.data?.meta} onChange={onPage}/>}/>;
++}
++
++function currentSkills(row: TechnicianIdentity) {
++  const level = row.level && row.level in skillLabels ? skillLabels[row.level as keyof typeof skillLabels] : row.level;
++  return <span>{level ?? unknown}<small className="block text-cs-muted">{row.specialties.map(item => item.name + (item.is_active ? "" : " (ngừng)")).join(", ") || "Chưa ghi nhận chuyên môn"}</small></span>;
++}
++
++function TechnicianTable({ params, back, searching, onPage }: TableProps) {
++  const result = useTechnicianQuery("workforce:technicians:" + params, signal => workforceHistoryApi.technicians(params, signal));
++  const columns: Column<WorkforceTechnician>[] = [
++    { key: "name", header: "Kỹ thuật viên", primary: true, render: row => <b>{row.name ?? unknown}{row.employee_status === "INACTIVE" && <small className="block text-cs-muted">Đã ngừng hoạt động</small>}</b> },
++    { key: "skills", header: "Tay nghề / chuyên môn hiện tại", render: currentSkills },
++    { key: "vehicles", header: "Xe", render: row => row.participated_vehicles },
++    { key: "orders", header: "Phiếu", render: row => row.participated_orders },
++    { key: "items", header: "Hạng mục", render: row => row.participated_items },
++    { key: "completed", header: "Hạng mục hoàn thành", render: row => row.completed_items },
++    { key: "assignments", header: "Phân công hoàn thành", render: row => row.completed_assignments },
++    { key: "roles", header: "Lần làm chính / hỗ trợ", render: row => row.lead_count + " / " + row.assistant_count },
++    { key: "hours", header: "Giờ công", render: row => hours(row.actual_seconds) },
++    { key: "detail", header: "Chi tiết", render: row => <Link className={buttonClass({ size: "sm" })} to={detailLink("technicians", row.id, back)}>Xem lịch sử</Link> },
++  ];
++  return <DataTable caption="Lịch sử nhân công theo kỹ thuật viên" columns={columns} rows={searching ? [] : result.data?.data ?? []}
++    rowKey={row => row.id} loading={searching || result.loading} error={searching ? undefined : result.error || undefined} onRetry={result.reload}
++    footer={!searching && <Pager meta={result.data?.meta} onChange={onPage}/>}/>;
++}
++
++export function WorkforceHistoryDetail() {
++  const { kind, id } = useParams();
++  const key = Number(id);
++  if ((kind !== "vehicles" && kind !== "technicians") || !Number.isSafeInteger(key) || key < 1) {
++    return <AdminPage title="Lịch sử nhân công"><ErrorState compact description="Đường dẫn lịch sử không hợp lệ."/></AdminPage>;
++  }
++  return <Detail key={kind + ":" + key} kind={kind} id={key}/>;
++}
++
++function Detail({ kind, id }: { kind: WorkforceKind; id: number }) {
++  const [params, setParams] = useSearchParams();
++  const [selected, setSelected] = useState<number | null>(null);
++  const back = new URLSearchParams(params);
++  back.delete("detail_page");
++  if (kind === "technicians") back.set("tab", "technicians");
++  else back.delete("tab");
++  const query = apiParams(params, params.get("search") ?? "", "detail_page");
++  const result = useTechnicianQuery("workforce:" + kind + ":" + id + ":" + query, signal => workforceHistoryApi.detail(kind, id, query, signal));
++  const entity = result.data?.entity;
++  const vehicle = entity && "license_plate" in entity ? entity as VehicleIdentity : null;
++  const staff = entity && "name" in entity ? entity as TechnicianIdentity : null;
++  const columns: Column<WorkforceRecord>[] = [
++    { key: "order", header: "Xe / phiếu", primary: true, render: row => <>
++      <b>{row.license_plate ?? unknown}</b>
++      <Link className="block text-cs-accent-text hover:underline" to={"/admin/repair-orders?order=" + row.repair_order_id}>{row.repair_order_code}</Link>
++      <StatusBadge domain="repair" status={row.order_status}/>
++      {row.order_customer_name && <p className="text-cs-muted">Khách trên phiếu · {row.order_customer_name}</p>}
++    </> },
++    { key: "item", header: "Dịch vụ và hạng mục", render: row => <>
++      <b>{row.service_name ?? unknown}</b>{row.service_name && !row.historical_labels.service && <small className="ml-1 text-cs-muted">(hiện tại)</small>}
++      <p>{row.item_description ?? unknown}{row.item_description && !row.historical_labels.item && <small className="ml-1 text-cs-muted">(hiện tại)</small>}</p>
++      <StatusBadge domain="workItem" status={row.item_status}/>
++    </> },
++    { key: "staff", header: "Kỹ thuật viên", render: row => <>
++      <b>{row.technician_name ?? unknown}</b>{row.technician_name && !row.historical_labels.technician && <small className="ml-1 text-cs-muted">(hiện tại)</small>}
++      <p>{row.role ? roles[row.role] : "Chưa rõ vai trò"}</p>
++      <p className="text-cs-muted">{row.source === "LEGACY" ? "Dữ liệu cũ" : statuses[row.status ?? ""] ?? unknown}</p>
++    </> },
++    { key: "time", header: "Thời gian", render: row => <div className="text-small">
++      <p>Dự kiến · {row.planned_start && row.planned_end ? date(row.planned_start) + " → " + date(row.planned_end) : unknown}</p>
++      <p>Thực tế · {row.started_at ? date(row.started_at) + (row.ended_at ? " → " + date(row.ended_at) : " · Chưa kết thúc") : unknown}</p>
++      {!row.started_at && <p className="text-cs-muted">Ngày ghi nhận · {date(row.reference_at)}</p>}
++      <p>{row.overlaps ? "Chồng lấn · không cộng" : row.invalid_interval ? "Khoảng bất thường · không cộng" : hours(row.actual_seconds)}</p>
++    </div> },
++    { key: "history", header: "Timeline", render: row => row.assignment_id !== null
++      ? <Button size="sm" onClick={() => setSelected(row.assignment_id)}>Xem sự kiện</Button> : "—" },
++  ];
++
++  return <AdminPage title={vehicle ? "Lịch sử xe " + (vehicle.license_plate ?? "#" + id) : staff ? "Lịch sử KTV " + (staff.name ?? "#" + id) : "Chi tiết lịch sử nhân công"}
++    actions={<>
++      <Link className={buttonClass({})} to={{ pathname: root, search: back.toString() }}>Về danh sách</Link>
++      {vehicle && <Link className={buttonClass({})} to={"/admin/maintenance-history?search=" + encodeURIComponent(vehicle.vin ?? vehicle.license_plate ?? "")}>Lịch sử bảo dưỡng</Link>}
++      {staff && <Link className={buttonClass({})} to="/admin/staff">Nhân sự</Link>}
++    </>}>
++    {vehicle && <PaneSection title="Phương tiện" icon="car"><InfoList items={[
++      { label: "Hãng / dòng xe", value: [vehicle.brand, vehicle.model].filter(Boolean).join(" ") || unknown },
++      { label: "VIN", value: vehicle.vin ?? unknown },
++      { label: "Chủ xe hiện tại", value: vehicle.customer_name ?? unknown },
++      ...(vehicle.is_deleted ? [{ label: "Trạng thái hồ sơ", value: "Đã xóa mềm" }] : []),
++    ]}/></PaneSection>}
++    {staff && <PaneSection title="Hồ sơ kỹ thuật viên hiện tại" icon="wrench"><InfoList items={[
++      { label: "Tay nghề và chuyên môn", value: currentSkills(staff) },
++      { label: "Kinh nghiệm", value: staff.experience_years == null ? unknown : staff.experience_years + " năm" },
++      { label: "Trạng thái", value: staff.employee_status === "INACTIVE" ? "Đã ngừng hoạt động" : staff.employee_status === "ACTIVE" ? "Đang hoạt động" : unknown },
++      { label: "Hạng mục hoàn thành", value: result.data?.summary.completed_items ?? "—" },
++      { label: "Phân công hoàn thành", value: result.data?.summary.completed_assignments ?? "—" },
++      { label: "Lần làm chính / hỗ trợ", value: (result.data?.summary.lead_count ?? "—") + " / " + (result.data?.summary.assistant_count ?? "—") },
++    ]}/></PaneSection>}
++    <Statistics totals={result.data?.summary ?? null} technician={kind === "technicians"}/>
++    {filters.some(key => params.has(key)) && <p className="mb-3 text-small text-cs-muted">Chi tiết đang áp dụng bộ lọc của danh sách.</p>}
++    <DataTable caption="Phiếu, hạng mục và người thực hiện" columns={columns} rows={result.data?.data ?? []}
++      rowKey={row => row.assignment_id === null ? "legacy-" + row.work_item_id : "assignment-" + row.assignment_id}
++      loading={result.loading} error={result.error || undefined} onRetry={result.reload}
++      footer={<Pager meta={result.data?.meta} onChange={page => {
++        setParams(previous => { const next = new URLSearchParams(previous); next.set("detail_page", String(page)); return next; }, { replace: true });
++      }}/>}/>
++    {selected !== null && <Timeline key={selected} id={selected} onClose={() => setSelected(null)}/>}
++  </AdminPage>;
++}
++
++function Timeline({ id, onClose }: { id: number; onClose: () => void }) {
++  const [page, setPage] = useState(1);
++  const result = useTechnicianQuery("workforce:events:" + id + ":" + page, signal => workforceHistoryApi.events(id, page, signal));
++  return <Modal open title="Dòng sự kiện phân công" onClose={onClose}>
++    {result.error ? <ErrorState compact description={result.error} onRetry={result.reload}/> : result.loading ? <LoadingState compact/>
++      : result.data?.data.length ? <>
++        <ol className="mb-4 space-y-3">{result.data.data.map(event => <li key={event.id} className="rounded-control border border-cs-border p-3 text-small">
++          <b>{statuses[event.event_type] ?? event.event_type}</b> · {date(event.occurred_at)}
++          <p className="text-cs-muted">{event.actor_id ? "Tài khoản #" + event.actor_id : "Chưa ghi nhận người thao tác"}</p>
++          {event.old_values?.status && event.new_values?.status && <p>{statuses[event.old_values.status] ?? event.old_values.status} → {statuses[event.new_values.status] ?? event.new_values.status}</p>}
++          {event.reason && <p>{event.reason}</p>}
++        </li>)}</ol>
++        <Pager meta={result.data.meta} onChange={setPage}/>
++      </> : <EmptyState compact title="Chưa có sự kiện"/>}
++  </Modal>;
++}
+diff --git a/frontend/src/services/adminApi.ts b/frontend/src/services/adminApi.ts
+index ecbb459..43df300 100644
+--- a/frontend/src/services/adminApi.ts
++++ b/frontend/src/services/adminApi.ts
+@@ -136,6 +136,7 @@ export type StaffLevel = "JUNIOR" | "SENIOR" | "EXPERT";
+ export type AdminStaff = {
+   id: number; account_id: number; name: string; email: string | null; phone: string | null; role: StaffRole;
+   specialty: string | null; level: StaffLevel | null;
++  technician_profile_id: number | null;
+   experience_years: number | null; specialties: Array<{ id: number; name: string; is_active: boolean }>;
+   status: "ACTIVE" | "INACTIVE"; joined_at: string | null;
+ };
+diff --git a/frontend/src/services/workforceHistoryApi.ts b/frontend/src/services/workforceHistoryApi.ts
+new file mode 100644
+index 0000000..9beefd7
+--- /dev/null
++++ b/frontend/src/services/workforceHistoryApi.ts
+@@ -0,0 +1,49 @@
++import { fetchApi } from "./api";
++import { type PageMeta } from "./adminApi";
++
++export type WorkforceKind = "vehicles" | "technicians";
++export type WorkforceTotals = {
++  records: number; vehicles: number; participated_vehicles: number; orders: number; participated_orders: number;
++  items: number; participated_items: number; technicians: number; completed_items: number; completed_assignments: number;
++  lead_count: number; assistant_count: number; overlaps_count: number; invalid_count: number;
++  actual_seconds: number | null; last_participation_at: string | null;
++};
++export type VehicleIdentity = { id: number; license_plate: string | null; vin?: string | null; brand: string | null;
++  model: string | null; customer_name: string | null; is_deleted: boolean };
++export type TechnicianIdentity = { id: number; employee_id: number; name: string | null; employee_status: string | null;
++  level: string | null; experience_years: number | null; specialties: { id: number; name: string; is_active: boolean }[] };
++export type WorkforceVehicle = WorkforceTotals & VehicleIdentity;
++export type WorkforceTechnician = WorkforceTotals & TechnicianIdentity;
++export type WorkforceRecord = {
++  assignment_id: number | null; work_item_id: number; repair_order_id: number; repair_order_code: string; order_customer_name: string | null;
++  order_status: string; item_status: string; vehicle_id: number; license_plate: string | null;
++  technician_id: number; technician_name: string | null; service_name: string | null; item_description: string | null;
++  historical_labels: { technician: boolean; service: boolean; item: boolean };
++  source: "SYSTEM" | "LEGACY"; role: "LEAD" | "ASSISTANT" | null; status: string | null;
++  planned_start: string | null; planned_end: string | null; assigned_at: string | null;
++  started_at: string | null; ended_at: string | null; reference_at: string | null;
++  actual_seconds: number | null; overlaps: boolean; invalid_interval: boolean;
++};
++type WorkforceEvent = {
++  id: number; actor_id: number | null; event_type: string; occurred_at: string | null; reason: string | null;
++  old_values: { status?: string } | null; new_values: { status?: string } | null;
++};
++type Option = { id: number; name: string };
++type Page<T> = { data: T[]; meta: PageMeta };
++const base = "/admin/workforce-history";
++const suffix = (params: URLSearchParams) => params.size ? "?" + params : "";
++
++export const workforceHistoryApi = {
++  vehicles: (params: URLSearchParams, signal: AbortSignal) =>
++    fetchApi<Page<WorkforceVehicle>>(base + "/vehicles" + suffix(params), { signal }),
++  technicians: (params: URLSearchParams, signal: AbortSignal) =>
++    fetchApi<Page<WorkforceTechnician>>(base + "/technicians" + suffix(params), { signal }),
++  detail: (kind: WorkforceKind, id: number, params: URLSearchParams, signal: AbortSignal) =>
++    fetchApi<Page<WorkforceRecord> & { entity: VehicleIdentity | TechnicianIdentity; summary: WorkforceTotals }>(
++      base + "/" + kind + "/" + id + suffix(params), { signal }),
++  summary: (params: URLSearchParams, signal: AbortSignal) =>
++    fetchApi<{ data: WorkforceTotals }>(base + "/summary" + suffix(params), { signal }).then(result => result.data),
++  options: (signal: AbortSignal) => fetchApi<{ technicians: Option[]; services: Option[] }>(base + "/options", { signal }),
++  events: (id: number, page: number, signal: AbortSignal) =>
++    fetchApi<Page<WorkforceEvent>>(base + "/assignments/" + id + "/events?page=" + page, { signal }),
++};
