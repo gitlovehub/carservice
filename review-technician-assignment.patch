@@ -1,0 +1,2130 @@
+diff --git a/backend/app/Http/Controllers/Api/AdminOperationsController.php b/backend/app/Http/Controllers/Api/AdminOperationsController.php
+index fdc9eee..ef76cf0 100644
+--- a/backend/app/Http/Controllers/Api/AdminOperationsController.php
++++ b/backend/app/Http/Controllers/Api/AdminOperationsController.php
+@@ -124,6 +124,8 @@ public function repairOrder(RepairOrder $repairOrder): JsonResponse
+ 
+         return response()->json(['data' => $this->orderRow($repairOrder) + [
+             'items' => $repairOrder->workItems->map(fn (WorkItem $w) => [
++                'id' => $w->id,
++                'standard_minutes' => $w->standard_minutes,
+                 'name' => $w->description ?: $w->service?->name,
+                 'status' => $w->status,
+                 'service_status' => $w->service?->status,
+diff --git a/backend/app/Http/Controllers/Api/RepairOrderController.php b/backend/app/Http/Controllers/Api/RepairOrderController.php
+index 6e45398..2b9ffcb 100644
+--- a/backend/app/Http/Controllers/Api/RepairOrderController.php
++++ b/backend/app/Http/Controllers/Api/RepairOrderController.php
+@@ -61,9 +61,7 @@ public function index(Request $request): JsonResponse
+             if (! $employeeId) {
+                 $base->whereRaw('0 = 1');
+             } else {
+-                $base->whereHas('assignments.technician', function ($q) use ($employeeId): void {
+-                    $q->where('employee_id', $employeeId);
+-                });
++                $base->whereHas('assignments.technician', fn ($technician) => $technician->where('employee_id', $employeeId));
+             }
+         }
+         if ($request->boolean('mine')) {
+@@ -179,8 +177,11 @@ private function deliveryScopes(): array
+     public function show(Request $request, RepairOrder $repairOrder): JsonResponse
+     {
+         $this->authorize('view', $repairOrder);
++        $employeeId = $request->user()->role === Account::ROLE_TECHNICIAN ? ($request->user()->employee?->id ?? 0) : null;
+ 
+         $repairOrder->load([
++            'workItems' => fn ($items) => $items->when($employeeId !== null, fn ($items) => $items->forTechnician($employeeId))
++                ->withMax(['staffAssignments as active_lead_id' => fn ($rows) => $rows->active()->where('role', 'LEAD')], 'id'),
+             'customer', 'vehicle', 'advisor', 'statusHistory.changedByAccount',
+             // Hãng / dòng / phiên bản để hiện logo + tên xe ở đầu chi tiết phiếu; xe đặt lịch khi khách mang xe khác.
+             'vehicle.model:id,brand_id,name', 'vehicle.model.brand:id,name', 'vehicle.trim:id,name',
+@@ -190,7 +191,7 @@ public function show(Request $request, RepairOrder $repairOrder): JsonResponse
+             // Ai thu từng khoản tại quầy (trang Thanh toán → Lịch sử thanh toán).
+             'invoice.payments.collector:id,email', 'invoice.payments.collector.employee:id,account_id,full_name',
+             'assignments.technician.employee', 'inspections.items', 'inspections.recordedBy', 'inspections.recommendations.service', 'inspections.recommendations.part', 'inspections.recommendations.addedBy.employee:id,account_id,full_name',
+-            'quotations.items.service:id,status', 'workItems.technician', 'workItems.service', 'usedParts.part', 'invoice.items', 'invoice.payments',
++            'quotations.items.service:id,status', 'workItems.technician.employee:id,full_name', 'workItems.service', 'usedParts.part', 'invoice.items', 'invoice.payments',
+             // Biên bản giao nhận xe (P2) + xác nhận của khách.
+             'handovers.checklistItems', 'handovers.confirmations', 'handovers.latestException', 'pickupAuthorizations', 'partRequests.part',
+             // P3: lịch sử từng lần khách duyệt / từ chối, kèm phương thức xác nhận.
+diff --git a/backend/app/Http/Controllers/Api/WorkItemAssignmentController.php b/backend/app/Http/Controllers/Api/WorkItemAssignmentController.php
+new file mode 100644
+index 0000000..e8a50b9
+--- /dev/null
++++ b/backend/app/Http/Controllers/Api/WorkItemAssignmentController.php
+@@ -0,0 +1,132 @@
++<?php
++
++namespace App\Http\Controllers\Api;
++
++use App\Http\Controllers\Controller;
++use App\Http\Requests\WorkItemAssignmentRequest;
++use App\Models\Account;
++use App\Models\RepairOrder;
++use App\Models\WorkItem;
++use App\Models\WorkItemAssignment as Staffing;
++use App\Models\WorkItemAssignmentEvent;
++use App\Services\TechnicianMatchingService;
++use App\Services\WorkItemAssignmentService;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Validation\Rule;
++
++class WorkItemAssignmentController extends Controller
++{
++    public function __construct(private readonly WorkItemAssignmentService $staffing) {}
++
++    public function index(Request $request, string $workItem): JsonResponse
++    {
++        $item = WorkItem::query()->with(['repairOrder', 'technician.employee'])->findOrFail($workItem);
++        $technician = $request->user()->role === Account::ROLE_TECHNICIAN;
++        $this->authorize($technician ? 'view' : 'manageAssignments', $item);
++        $query = $item->staffAssignments()->active()->with('technician.employee:id,full_name')->orderBy('id');
++        if ($technician) {
++            $query->whereHas('technician', fn ($profile) => $profile->where('employee_id', $request->user()->employee?->id));
++        }
++        $assignments = $query->get();
++        $overruns = $assignments->filter(fn (Staffing $row) => $row->status === Staffing::IN_PROGRESS && $row->planned_end <= now());
++        $next = $technician || $overruns->isEmpty() ? collect() : Staffing::query()->active()
++            ->whereIn('technician_id', $overruns->pluck('technician_id'))->where('work_item_id', '!=', $item->id)
++            ->where('status', Staffing::ASSIGNED)->orderBy('planned_start')->orderBy('id')->get()->groupBy('technician_id');
++
++        return response()->json([
++            'data' => $assignments->map(fn (Staffing $row) => $this->row($row, $technician) + [
++                'overrun' => $overruns->contains('id', $row->id),
++                'next_planned_start' => $next->get($row->technician_id)?->first(fn (Staffing $next) => $next->planned_start >= $row->planned_end)?->planned_start?->toIso8601String(),
++            ]),
++            'legacy_technician' => ! $technician && ! $item->staffAssignments()->exists() ? $item->technician?->employee?->full_name : null,
++            'standard_minutes' => $item->standard_minutes,
++            'status' => $item->status,
++            'can_assign' => ! $technician && in_array($item->status, [WorkItem::PENDING, WorkItem::IN_PROGRESS], true)
++                && in_array($item->repairOrder->status, [RepairOrder::IN_PROGRESS, RepairOrder::WAITING_FOR_PARTS], true),
++        ]);
++    }
++
++    public function candidates(WorkItemAssignmentRequest $request, string $workItem, TechnicianMatchingService $matching): JsonResponse
++    {
++        $item = $this->managedItem($workItem);
++        $this->staffing->assertAssignable($item->repairOrder, $item);
++        [$start, $end] = $request->window($item->standard_minutes);
++        $replacement = $request->validated('replace_id');
++        if ($replacement !== null) {
++            $previous = $this->staffing->replacement($item, $replacement);
++            abort_unless(in_array($previous->status, Staffing::ACTIVE, true) && $previous->role === $request->validated('role'), 409);
++        }
++
++        return response()->json($matching->evaluate($item, $request->validated('role'), $start, $end, $replacement));
++    }
++
++    public function store(WorkItemAssignmentRequest $request, string $workItem): JsonResponse
++    {
++        $item = $this->managedItem($workItem);
++        [$start, $end] = $request->window($item->standard_minutes);
++        $row = $this->staffing->save($item, $request->user(), $request->validated(), $start, $end);
++
++        return response()->json(['data' => $this->row($row->load('technician.employee:id,full_name'))], 201);
++    }
++
++    public function destroy(Request $request, string $workItem, string $assignment): JsonResponse
++    {
++        $item = $this->managedItem($workItem);
++        $data = $request->validate(['reason' => ['required', 'string', 'max:500']]);
++        $row = $this->staffing->cancel($item, $this->staffing->replacement($item, (int) $assignment), $request->user(), $data['reason']);
++
++        return response()->json(['data' => $this->row($row->load('technician.employee:id,full_name'))]);
++    }
++
++    public function history(Request $request, string $workItem): JsonResponse
++    {
++        $item = $this->managedItem($workItem);
++        $filters = $request->validate(['page' => ['sometimes', 'integer', 'between:1,1000000']]);
++        $events = WorkItemAssignmentEvent::query()
++            ->whereIn('assignment_id', $item->staffAssignments()->select('id'))
++            ->with(['assignment.events' => fn ($events) => $events->where('event_type', 'ASSIGNED')])
++            ->orderByDesc('id')->paginate(15, page: $filters['page'] ?? 1)
++            ->through(fn (WorkItemAssignmentEvent $event) => [
++                ...$event->only(['id', 'assignment_id', 'actor_id', 'event_type', 'occurred_at', 'old_values', 'new_values', 'reason']),
++                'technician_name' => $event->assignment->events->first()?->new_values['technician_name'] ?? null,
++            ]);
++
++        return response()->json($events);
++    }
++
++    public function participation(Request $request, string $workItem, string $assignment): JsonResponse
++    {
++        $item = WorkItem::query()->findOrFail($workItem);
++        $technician = $request->user()->role === Account::ROLE_TECHNICIAN;
++        if ($technician) {
++            $row = $item->staffAssignments()->active()
++                ->whereHas('technician', fn ($profile) => $profile->where('employee_id', $request->user()->employee?->id ?? 0))
++                ->findOrFail($assignment);
++        } else {
++            $this->authorize('manageAssignments', $item);
++            $row = $this->staffing->replacement($item, (int) $assignment);
++        }
++        $data = $request->validate(['action' => ['required', Rule::in(['start', 'finish'])]]);
++        $row = $this->staffing->participation($item, $row, $request->user(), $data['action']);
++
++        return response()->json(['data' => $this->row($row->load('technician.employee:id,full_name'), $technician)]);
++    }
++
++    private function managedItem(string $id): WorkItem
++    {
++        $item = WorkItem::query()->with('repairOrder')->findOrFail($id);
++        $this->authorize('manageAssignments', $item);
++
++        return $item;
++    }
++
++    private function row(Staffing $row, bool $technician = false): array
++    {
++        return [
++            ...$row->only(['id', 'technician_id', 'role', 'status', 'planned_start', 'planned_end', 'assigned_at', 'started_at', 'ended_at']),
++            'technician_name' => $row->technician?->employee?->full_name,
++            ...($technician ? [] : $row->only(['assigned_by', 'note'])),
++        ];
++    }
++}
+diff --git a/backend/app/Http/Controllers/Api/WorkItemController.php b/backend/app/Http/Controllers/Api/WorkItemController.php
+index a3bebe2..a9af974 100644
+--- a/backend/app/Http/Controllers/Api/WorkItemController.php
++++ b/backend/app/Http/Controllers/Api/WorkItemController.php
+@@ -3,11 +3,14 @@
+ namespace App\Http\Controllers\Api;
+ 
+ use App\Http\Controllers\Controller;
++use App\Models\Account;
+ use App\Models\RepairOrder;
+ use App\Models\WorkItem;
++use App\Models\WorkItemAssignment;
+ use App\Services\RepairOrderService;
+ use Illuminate\Http\JsonResponse;
+ use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
+ 
+ class WorkItemController extends Controller
+ {
+@@ -15,11 +18,17 @@ public function __construct(private readonly RepairOrderService $service) {}
+ 
+     public function index(Request $request, RepairOrder $repairOrder): JsonResponse
+     {
+-        $this->authorize('view', $repairOrder);
++        $items = $repairOrder->workItems()->with(['technician.employee', 'usedParts.part']);
++        if ($request->user()->role === Account::ROLE_TECHNICIAN) {
++            $items->forTechnician($request->user()->employee?->id ?? 0);
++            if (! (clone $items)->exists()) {
++                $this->authorize('view', $repairOrder);
++            }
++        } else {
++            $this->authorize('view', $repairOrder);
++        }
+ 
+-        return response()->json(
+-            $repairOrder->workItems()->with(['technician.employee', 'usedParts.part'])->get()
+-        );
++        return response()->json($items->get());
+     }
+ 
+     public function updateStatus(Request $request, WorkItem $workItem): JsonResponse
+@@ -28,25 +37,40 @@ public function updateStatus(Request $request, WorkItem $workItem): JsonResponse
+ 
+         $data = $request->validate([
+             'status' => ['required', 'string', 'in:PENDING,IN_PROGRESS,COMPLETED,CANCELLED'],
++            'lead_assignment_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+         ]);
+ 
+-        $item = $this->service->updateWorkItemStatus($workItem, $data['status']);
++        $lead = array_key_exists('lead_assignment_id', $data) ? $data['lead_assignment_id']
++            : $workItem->staffAssignments()->active()->where('role', WorkItemAssignment::LEAD)->value('id');
++        $item = $this->service->updateWorkItemStatus($workItem, $data['status'], $request->user(), $lead);
+ 
+         return response()->json($item);
+     }
+ 
+     public function storeUsedPart(Request $request, RepairOrder $repairOrder): JsonResponse
+     {
+-        $this->authorize('update', $repairOrder);
+ 
+         $data = $request->validate([
+-            'work_item_id' => ['nullable', 'integer', 'exists:work_items,id'],
++            'work_item_id' => ['nullable', 'integer', 'min:1'],
+             'part_id' => ['required', 'integer', 'exists:parts,id'],
+             'quantity' => ['required', 'integer', 'min:1'],
+             'unit_price' => ['nullable', 'numeric', 'min:0'],
+         ]);
+ 
+-        $usedPart = $this->service->recordUsedPart($repairOrder, $data);
++        $usedPart = DB::transaction(function () use ($request, $repairOrder, $data) {
++            $order = RepairOrder::query()->lockForUpdate()->findOrFail($repairOrder->id);
++            $item = isset($data['work_item_id']) ? $order->workItems()->lockForUpdate()->findOrFail($data['work_item_id']) : null;
++            if ($item && $item->staffAssignments()->exists()) {
++                $this->authorize('recordParts', $item);
++            } else {
++                $this->authorize('update', $order);
++                if ($item && $request->user()->role === Account::ROLE_TECHNICIAN) {
++                    $this->authorize('recordParts', $item);
++                }
++            }
++
++            return $this->service->recordUsedPart($order, $data);
++        }, 3);
+ 
+         return response()->json($usedPart, 201);
+     }
+diff --git a/backend/app/Http/Middleware/EnsureIdempotency.php b/backend/app/Http/Middleware/EnsureIdempotency.php
+index 67559f9..7a2e684 100644
+--- a/backend/app/Http/Middleware/EnsureIdempotency.php
++++ b/backend/app/Http/Middleware/EnsureIdempotency.php
+@@ -10,7 +10,7 @@
+ 
+ class EnsureIdempotency
+ {
+-    public function handle(Request $request, Closure $next): Response
++    public function handle(Request $request, Closure $next, ?string $mode = null): Response
+     {
+         $key = trim((string) $request->header('Idempotency-Key'));
+ 
+@@ -40,6 +40,10 @@ public function handle(Request $request, Closure $next): Response
+             'updated_at' => now(),
+         ];
+ 
++        if ($mode === 'atomic') {
++            return $this->atomic($request, $next, $attributes, $record);
++        }
++
+         try {
+             DB::table('idempotency_keys')->insert($record);
+         } catch (QueryException) {
+@@ -86,6 +90,36 @@ public function handle(Request $request, Closure $next): Response
+         }
+     }
+ 
++    private function atomic(Request $request, Closure $next, array $attributes, array $record): Response
++    {
++        return DB::transaction(function () use ($request, $next, $attributes, $record): Response {
++            $entries = DB::table('idempotency_keys');
++            $inserted = $entries->insertOrIgnore($record);
++            $existing = $entries->where($attributes)->lockForUpdate()->first();
++            abort_if($existing === null, 500);
++            abort_unless(hash_equals($existing->request_hash, $record['request_hash']), 409, 'Idempotency-Key đã được dùng cho request khác.');
++            if (! $inserted) {
++                abort_if($existing->response_status === null || $existing->response_body === null, 409, 'Request đang được xử lý.');
++
++                return response($existing->response_body, $existing->response_status, ['Content-Type' => 'application/json']);
++            }
++
++            $response = $next($request);
++            if (! $response->isSuccessful()) {
++                $entries->delete();
++
++                return $response;
++            }
++            $entries->update([
++                'response_status' => $response->getStatusCode(),
++                'response_body' => $response->getContent(),
++                'updated_at' => now(),
++            ]);
++
++            return $response;
++        }, 3);
++    }
++
+     private function requestPayload(Request $request): string
+     {
+         return json_encode([
+diff --git a/backend/app/Http/Requests/WorkItemAssignmentRequest.php b/backend/app/Http/Requests/WorkItemAssignmentRequest.php
+new file mode 100644
+index 0000000..0841275
+--- /dev/null
++++ b/backend/app/Http/Requests/WorkItemAssignmentRequest.php
+@@ -0,0 +1,39 @@
++<?php
++
++namespace App\Http\Requests;
++
++use App\Models\WorkItemAssignment;
++use App\Support\GarageDay;
++use Carbon\CarbonImmutable;
++use Illuminate\Foundation\Http\FormRequest;
++use Illuminate\Validation\Rule;
++use Illuminate\Validation\ValidationException;
++
++class WorkItemAssignmentRequest extends FormRequest
++{
++    public function rules(): array
++    {
++        return [
++            'role' => ['required', 'string', Rule::in([WorkItemAssignment::LEAD, WorkItemAssignment::ASSISTANT])],
++            'planned_start' => ['required', 'date_format:Y-m-d\TH:i'],
++            'planned_end' => ['nullable', 'date_format:Y-m-d\TH:i', 'after:planned_start'],
++            'technician_id' => [$this->isMethod('GET') ? 'prohibited' : 'required', 'integer', 'min:1'],
++            'replace_id' => ['nullable', 'integer', 'min:1'],
++            'note' => ['nullable', 'string', 'max:500', ...($this->isMethod('GET') ? [] : ['required_with:replace_id'])],
++        ];
++    }
++
++    public function window(?int $standardMinutes): array
++    {
++        $start = CarbonImmutable::createFromFormat('!Y-m-d\TH:i', $this->validated('planned_start'), GarageDay::TIMEZONE);
++        $input = $this->validated('planned_end');
++        $end = $input !== null
++            ? CarbonImmutable::createFromFormat('!Y-m-d\TH:i', $input, GarageDay::TIMEZONE)
++            : ($standardMinutes > 0 ? $start->addMinutes($standardMinutes) : null);
++        if ($end === null || ! $start->isSameDay($end) || $end <= $start) {
++            throw ValidationException::withMessages(['planned_end' => 'Nhập giờ kết thúc sau giờ bắt đầu, trong cùng ngày làm việc của gara.']);
++        }
++
++        return [$start->utc(), $end->utc()];
++    }
++}
+diff --git a/backend/app/Models/WorkItem.php b/backend/app/Models/WorkItem.php
+index 6959e8a..bcc8061 100644
+--- a/backend/app/Models/WorkItem.php
++++ b/backend/app/Models/WorkItem.php
+@@ -3,6 +3,7 @@
+ namespace App\Models;
+ 
+ use Illuminate\Database\Eloquent\Attributes\Fillable;
++use Illuminate\Database\Eloquent\Builder;
+ use Illuminate\Database\Eloquent\Factories\HasFactory;
+ use Illuminate\Database\Eloquent\Model;
+ use Illuminate\Database\Eloquent\Relations\BelongsTo;
+@@ -47,6 +48,23 @@ public function technician(): BelongsTo
+         return $this->belongsTo(TechnicianProfile::class, 'technician_id');
+     }
+ 
++    public function staffAssignments(): HasMany
++    {
++        return $this->hasMany(WorkItemAssignment::class);
++    }
++
++    public function scopeForTechnician(Builder $query, int $employeeId): Builder
++    {
++        return $query->where(fn (Builder $query) => $query
++            ->whereHas('staffAssignments', fn (Builder $assignment) => $assignment
++                ->whereIn('status', [...WorkItemAssignment::ACTIVE, WorkItemAssignment::COMPLETED])
++                ->whereHas('technician', fn (Builder $technician) => $technician->where('employee_id', $employeeId)))
++            ->orWhere(fn (Builder $legacy) => $legacy->doesntHave('staffAssignments')
++                ->where(fn (Builder $legacy) => $legacy
++                    ->whereHas('technician', fn (Builder $technician) => $technician->where('employee_id', $employeeId))
++                    ->orWhereHas('repairOrder.assignments.technician', fn (Builder $technician) => $technician->where('employee_id', $employeeId)))));
++    }
++
+     public function usedParts(): HasMany
+     {
+         return $this->hasMany(UsedPart::class);
+diff --git a/backend/app/Models/WorkItemAssignment.php b/backend/app/Models/WorkItemAssignment.php
+new file mode 100644
+index 0000000..658f74b
+--- /dev/null
++++ b/backend/app/Models/WorkItemAssignment.php
+@@ -0,0 +1,64 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Attributes\Fillable;
++use Illuminate\Database\Eloquent\Builder;
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++use Illuminate\Database\Eloquent\Relations\HasMany;
++
++#[Fillable(['work_item_id', 'technician_id', 'assigned_by', 'role', 'status', 'planned_start', 'planned_end', 'assigned_at', 'started_at', 'ended_at', 'note'])]
++class WorkItemAssignment extends Model
++{
++    public const LEAD = 'LEAD';
++
++    public const ASSISTANT = 'ASSISTANT';
++
++    public const ASSIGNED = 'ASSIGNED';
++
++    public const IN_PROGRESS = 'IN_PROGRESS';
++
++    public const COMPLETED = 'COMPLETED';
++
++    public const CANCELLED = 'CANCELLED';
++
++    public const REPLACED = 'REPLACED';
++
++    public const RELEASED = 'RELEASED';
++
++    public const ACTIVE = [self::ASSIGNED, self::IN_PROGRESS];
++
++    protected $hidden = ['active_slot', 'lead_slot'];
++
++    protected function casts(): array
++    {
++        return [
++            'planned_start' => 'immutable_datetime',
++            'planned_end' => 'immutable_datetime',
++            'assigned_at' => 'immutable_datetime',
++            'started_at' => 'immutable_datetime',
++            'ended_at' => 'immutable_datetime',
++        ];
++    }
++
++    public function scopeActive(Builder $query): Builder
++    {
++        return $query->whereIn('status', self::ACTIVE);
++    }
++
++    public function workItem(): BelongsTo
++    {
++        return $this->belongsTo(WorkItem::class);
++    }
++
++    public function technician(): BelongsTo
++    {
++        return $this->belongsTo(TechnicianProfile::class, 'technician_id');
++    }
++
++    public function events(): HasMany
++    {
++        return $this->hasMany(WorkItemAssignmentEvent::class, 'assignment_id');
++    }
++}
+diff --git a/backend/app/Models/WorkItemAssignmentEvent.php b/backend/app/Models/WorkItemAssignmentEvent.php
+new file mode 100644
+index 0000000..1bbfd97
+--- /dev/null
++++ b/backend/app/Models/WorkItemAssignmentEvent.php
+@@ -0,0 +1,27 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Attributes\Fillable;
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++#[Fillable(['assignment_id', 'actor_id', 'event_type', 'occurred_at', 'old_values', 'new_values', 'reason'])]
++class WorkItemAssignmentEvent extends Model
++{
++    public $timestamps = false;
++
++    protected function casts(): array
++    {
++        return [
++            'occurred_at' => 'immutable_datetime',
++            'old_values' => 'array',
++            'new_values' => 'array',
++        ];
++    }
++
++    public function assignment(): BelongsTo
++    {
++        return $this->belongsTo(WorkItemAssignment::class, 'assignment_id');
++    }
++}
+diff --git a/backend/app/Policies/WorkItemPolicy.php b/backend/app/Policies/WorkItemPolicy.php
+index bbb74c2..3086d6b 100644
+--- a/backend/app/Policies/WorkItemPolicy.php
++++ b/backend/app/Policies/WorkItemPolicy.php
+@@ -4,20 +4,44 @@
+ 
+ use App\Models\Account;
+ use App\Models\WorkItem;
++use App\Models\WorkItemAssignment;
+ 
+ class WorkItemPolicy
+ {
+     public function view(Account $account, WorkItem $workItem): bool
+     {
+         return $this->canManageAll($account)
+-            || $this->isAssignedTechnician($account, $workItem)
+-            || (int) $workItem->repairOrder?->customer_id === (int) $account->customer?->id;
++            || ($account->hasRole(Account::ROLE_TECHNICIAN) && $account->employee
++                && WorkItem::query()->whereKey($workItem->id)->forTechnician($account->employee->id)->exists())
++            || ($account->customer && (int) $workItem->repairOrder?->customer_id === (int) $account->customer->id);
+     }
+ 
+     public function update(Account $account, WorkItem $workItem): bool
++    {
++        if ($workItem->staffAssignments()->exists() && $this->canManageAll($account)) {
++            return $this->manageAssignments($account, $workItem);
++        }
++
++        return $this->canManageAll($account) || $this->isAssignedTechnician($account, $workItem);
++    }
++
++    public function recordParts(Account $account, WorkItem $workItem): bool
++    {
++        if (! $workItem->staffAssignments()->exists()) {
++            return $this->update($account, $workItem);
++        }
++
++        return $this->manageAssignments($account, $workItem) || ($account->hasRole(Account::ROLE_TECHNICIAN)
++            && $account->employee && $workItem->staffAssignments()->where('status', WorkItemAssignment::IN_PROGRESS)
++                ->whereHas('technician', fn ($query) => $query->where('employee_id', $account->employee->id))->exists());
++    }
++
++    public function manageAssignments(Account $account, WorkItem $workItem): bool
+     {
+         return $this->canManageAll($account)
+-            || $this->isAssignedTechnician($account, $workItem);
++            && $workItem->repairOrder !== null
++            && ($account->hasRole(Account::ROLE_ADMIN) || ($account->employee !== null
++                && $account->employee->id === $workItem->repairOrder->advisor_id));
+     }
+ 
+     private function canManageAll(Account $account): bool
+@@ -30,13 +54,18 @@ private function isAssignedTechnician(Account $account, WorkItem $workItem): boo
+     {
+         $employeeId = $account->employee?->id;
+ 
+-        return $account->hasRole(Account::ROLE_TECHNICIAN)
+-            && $employeeId !== null
+-            && (
++        if (! $account->hasRole(Account::ROLE_TECHNICIAN) || $employeeId === null) {
++            return false;
++        }
++        if ($workItem->staffAssignments()->exists()) {
++            return $workItem->staffAssignments()->active()->where('role', WorkItemAssignment::LEAD)
++                ->whereHas('technician', fn ($query) => $query->where('employee_id', $employeeId))->exists();
++        }
++
++        return
+                 (int) $workItem->technician?->employee_id === (int) $employeeId
+                 || $workItem->repairOrder?->assignments()
+                     ->whereHas('technician', fn ($query) => $query->where('employee_id', $employeeId))
+-                    ->exists()
+-            );
++                    ->exists();
+     }
+ }
+diff --git a/backend/app/Services/RepairOrderService.php b/backend/app/Services/RepairOrderService.php
+index e4884df..705c92a 100644
+--- a/backend/app/Services/RepairOrderService.php
++++ b/backend/app/Services/RepairOrderService.php
+@@ -38,6 +38,7 @@ class RepairOrderService
+     public function __construct(
+         private readonly CustomerNotifier $notifier,
+         private readonly PartRequestService $partRequests,
++        private readonly WorkItemAssignmentService $workStaffing,
+     ) {}
+ 
+     /*
+@@ -732,25 +733,13 @@ public function resumeFromWaitingForParts(RepairOrder $ro, ?Account $actor, ?str
+     | 8. Theo dõi sửa chữa: work items & phụ tùng thực dùng
+     |--------------------------------------------------------------------------
+     */
+-    public function updateWorkItemStatus(WorkItem $item, string $status): WorkItem
++    public function updateWorkItemStatus(WorkItem $item, string $status, ?Account $actor = null, ?int $expectedLead = null): WorkItem
+     {
+         if (! in_array($status, [WorkItem::PENDING, WorkItem::IN_PROGRESS, WorkItem::COMPLETED, WorkItem::CANCELLED], true)) {
+             throw InvalidStatusTransitionException::because('Trạng thái hạng mục công việc không hợp lệ.');
+         }
+ 
+-        $item->status = $status;
+-
+-        if ($status === WorkItem::IN_PROGRESS) {
+-            $item->started_at ??= now();
+-        }
+-
+-        if ($status === WorkItem::COMPLETED) {
+-            $item->completed_at = now();
+-        }
+-
+-        $item->save();
+-
+-        return $item;
++        return $this->workStaffing->changeWorkStatus($item, $status, $actor, $expectedLead);
+     }
+ 
+     /**
+@@ -883,8 +872,14 @@ public function closeRepairOrder(RepairOrder $ro, string $reason, string $note,
+             throw InvalidStatusTransitionException::because('Chưa có biên bản trả xe (CHECK_OUT) được chủ xe xác nhận.');
+         }
+ 
+-        $ro->close_reason = $reason;
+-        $this->transition($ro, RepairOrder::CLOSED, $actor, $note);
++        $ro = DB::transaction(function () use ($ro, $reason, $actor, $note): RepairOrder {
++            $ro = RepairOrder::query()->lockForUpdate()->findOrFail($ro->id);
++            $ro->close_reason = $reason;
++            $this->transition($ro, RepairOrder::CLOSED, $actor, $note);
++            $this->workStaffing->closeOrder($ro, $actor, $note);
++
++            return $ro;
++        }, 3);
+         $this->notifier->repairClosed($ro, $note);
+ 
+         return $ro;
+diff --git a/backend/app/Services/TechnicianMatchingService.php b/backend/app/Services/TechnicianMatchingService.php
+new file mode 100644
+index 0000000..3767ae9
+--- /dev/null
++++ b/backend/app/Services/TechnicianMatchingService.php
+@@ -0,0 +1,167 @@
++<?php
++
++namespace App\Services;
++
++use App\Models\Account;
++use App\Models\Specialty;
++use App\Models\TechnicianProfile;
++use App\Models\WorkItem;
++use App\Models\WorkItemAssignment;
++use App\Support\GarageDay;
++use Carbon\CarbonImmutable;
++use Illuminate\Database\Eloquent\Builder;
++use Illuminate\Database\Eloquent\Collection;
++use Illuminate\Support\Facades\DB;
++
++class TechnicianMatchingService
++{
++    public function __construct(private readonly TechnicianScheduleService $calendar) {}
++
++    public function evaluate(WorkItem $item, string $role, CarbonImmutable $start, CarbonImmutable $end, ?int $ignore = null, ?Collection $candidates = null): array
++    {
++        $locking = $candidates !== null;
++        $candidates ??= TechnicianProfile::query()->with(['employee.account', 'specialties'])->orderBy('id')->get();
++        $ids = $candidates->modelKeys();
++        $service = $item->service;
++        $required = $service?->specialtyRequirements()->orderBy('specialties.id')
++            ->when($locking, fn ($query) => $query->lockForUpdate())->get() ?? new Collection;
++        $levels = $locking && $required->isNotEmpty()
++            ? DB::table('specialty_technician_profile')->whereIn('technician_profile_id', $ids)
++                ->whereIn('specialty_id', $required->modelKeys())->orderBy('specialty_id')->lockForUpdate()
++                ->get()->groupBy('technician_profile_id')
++            : collect();
++
++        $configured = (bool) $service?->specialty_requirements_configured;
++        $inactive = $required->contains(fn (Specialty $specialty) => ! $specialty->is_active);
++        $warnings = [];
++        if (! $configured) {
++            $warnings[] = 'Dịch vụ chưa cấu hình yêu cầu chuyên môn. Thợ chính chưa thể được xác minh.';
++        }
++        if ($inactive) {
++            $warnings[] = 'Dịch vụ yêu cầu chuyên môn đã ngừng sử dụng. Cần cập nhật cấu hình trước khi phân công.';
++        }
++
++        $local = $start->setTimezone(GarageDay::TIMEZONE);
++        $dayStart = $local->startOfDay()->utc();
++        $dayEnd = $local->startOfDay()->addDay()->utc();
++        $windows = $this->calendar->forTechnicians($ids, $local, $locking);
++        $now = now()->toImmutable()->utc();
++        $busy = WorkItemAssignment::query()->active()->whereIn('technician_id', $ids)
++            ->when($ignore !== null, fn (Builder $query) => $query->whereKeyNot($ignore))
++            ->where(fn (Builder $query) => $query->where('work_item_id', $item->id)
++                ->orWhere(fn (Builder $query) => $query->where('planned_end', '>', $dayStart)
++                    ->where(fn (Builder $query) => $query->where('planned_start', '<', $dayEnd)->orWhere('started_at', '<', $dayEnd)))
++                ->orWhere(fn (Builder $query) => $query->where('status', WorkItemAssignment::IN_PROGRESS)->where('planned_end', '<=', $now)))
++            ->orderBy('id')->when($locking, fn ($query) => $query->lockForUpdate())->get()->groupBy('technician_id');
++
++        $eligible = [];
++        $excluded = [];
++        foreach ($candidates as $profile) {
++            $window = $windows[$profile->id];
++            $reasons = [];
++            $employee = $profile->employee;
++            if ($employee?->account?->role !== Account::ROLE_TECHNICIAN) {
++                $reasons[] = 'Tài khoản không có vai trò kỹ thuật viên.';
++            }
++            if ($employee?->status !== 'ACTIVE' || ! $employee?->account?->isActive()) {
++                $reasons[] = 'Tài khoản hoặc hồ sơ nhân viên không hoạt động.';
++            }
++            if (! $profile->is_available) {
++                $reasons[] = 'Kỹ thuật viên chưa sẵn sàng.';
++            }
++            if ($inactive || (! $configured && $role === WorkItemAssignment::LEAD)) {
++                $reasons = [...$reasons, ...$warnings];
++            }
++
++            $skills = [];
++            if ($role === WorkItemAssignment::LEAD) {
++                foreach ($required as $requirement) {
++                    $skill = $locking
++                        ? $levels->get($profile->id)?->firstWhere('specialty_id', $requirement->id)
++                        : $profile->specialties->firstWhere('id', $requirement->id)?->pivot;
++                    $level = $this->level($skill?->level ?? $profile->level);
++                    if ($skill === null || ! $requirement->is_active || $level < $this->level($requirement->pivot->minimum_level)) {
++                        $reasons[] = 'Thiếu chuyên môn hoặc tay nghề tối thiểu: '.$requirement->name.'.';
++                    } else {
++                        $skills[] = $level;
++                    }
++                }
++            }
++
++            $localStart = $local->format('H:i');
++            $localEnd = $end->setTimezone(GarageDay::TIMEZONE)->format('H:i');
++            if (! $window['effective_start'] || $localStart < $window['effective_start'] || $localEnd > $window['effective_end']) {
++                $reasons[] = $window['garage_holiday'] || $window['mode'] === 'OFF'
++                    ? 'Gara hoặc kỹ thuật viên nghỉ.'
++                    : 'Khoảng giờ nằm ngoài ca làm hiệu lực.';
++            }
++
++            $minutes = 0;
++            foreach ($busy->get($profile->id, []) as $reservation) {
++                $reservedStart = $reservation->started_at === null ? $reservation->planned_start : min($reservation->planned_start, $reservation->started_at);
++                if ((int) $reservation->work_item_id === (int) $item->id) {
++                    $reasons[] = 'Kỹ thuật viên đã được phân công vào hạng mục này.';
++                } elseif ($reservation->status === WorkItemAssignment::IN_PROGRESS && $reservation->planned_end <= $now && $end > $now) {
++                    $reasons[] = 'Có công việc đang kéo dài quá giờ và chưa kết thúc.';
++                } elseif ($reservedStart < $end && $reservation->planned_end > $start) {
++                    $reasons[] = 'Trùng giờ với hạng mục đã được phân công.';
++                }
++                $minutes += max(0, (min($reservation->planned_end->timestamp, $dayEnd->timestamp)
++                    - max($reservedStart->timestamp, $dayStart->timestamp)) / 60);
++            }
++
++            $row = [
++                'technician_id' => $profile->id,
++                'name' => $employee?->full_name,
++                'level' => $profile->level,
++                'experience_years' => $profile->experience_years,
++                'workload_minutes' => (int) $minutes,
++                'shift' => ['start' => $window['effective_start'], 'end' => $window['effective_end']],
++            ];
++            if ($reasons !== []) {
++                $excluded[] = [...$row, 'reasons' => array_values(array_unique($reasons))];
++
++                continue;
++            }
++
++            $shiftStart = CarbonImmutable::parse($local->toDateString().' '.$window['effective_start'], GarageDay::TIMEZONE);
++            $shiftEnd = CarbonImmutable::parse($local->toDateString().' '.$window['effective_end'], GarageDay::TIMEZONE);
++            $capacity = ($shiftEnd->timestamp - $shiftStart->timestamp) / 60;
++            $components = [
++                'skill' => round(45 * ($skills === [] ? $this->level($profile->level) : array_sum($skills) / count($skills)) / 3, 2),
++                'workload' => round(35 * (1 - min(1, $minutes / $capacity)), 2),
++                'experience' => $profile->experience_years === null ? 0 : round(20 * max(0, min(10, $profile->experience_years)) / 10, 2),
++            ];
++            $eligible[] = [
++                ...$row,
++                'score' => round(array_sum($components), 2),
++                'components' => $components,
++                'reasons' => [
++                    $role === WorkItemAssignment::ASSISTANT ? 'Đủ điều kiện hỗ trợ trong ca.' : 'Đạt yêu cầu tay nghề, còn ca và không trùng giờ.',
++                    $profile->experience_years === null ? 'Kinh nghiệm chưa được xác minh.' : 'Kinh nghiệm đã khai báo: '.$profile->experience_years.' năm.',
++                ],
++            ];
++        }
++
++        usort($eligible, fn (array $a, array $b) => ($b['score'] <=> $a['score'])
++            ?: ($a['workload_minutes'] <=> $b['workload_minutes']) ?: ($a['technician_id'] <=> $b['technician_id']));
++
++        return [
++            'planned_start' => $start->toIso8601String(),
++            'planned_end' => $end->toIso8601String(),
++            'warnings' => $warnings,
++            'eligible' => $eligible,
++            'excluded' => $excluded,
++        ];
++    }
++
++    private function level(?string $level): int
++    {
++        return match ($level) {
++            'EXPERT' => 3,
++            'SENIOR' => 2,
++            'JUNIOR' => 1,
++            default => 0,
++        };
++    }
++}
+diff --git a/backend/app/Services/TechnicianScheduleService.php b/backend/app/Services/TechnicianScheduleService.php
+index 67866e3..64931fc 100644
+--- a/backend/app/Services/TechnicianScheduleService.php
++++ b/backend/app/Services/TechnicianScheduleService.php
+@@ -4,6 +4,7 @@
+ 
+ use App\Models\Holiday;
+ use App\Models\TechnicianProfile;
++use App\Models\TechnicianSchedule;
+ use App\Models\WorkingHour;
+ use Carbon\CarbonImmutable;
+ 
+@@ -21,36 +22,54 @@ public function days(TechnicianProfile $technician, CarbonImmutable $from, Carbo
+ 
+         for ($date = $from; $date <= $to; $date = $date->addDay()) {
+             $day = $date->toDateString();
+-            $hoursForDay = $hours->get($date->dayOfWeek);
+-            $holiday = $holidays->get($day);
+-            $schedule = $schedules->get($day);
+-            $open = $hoursForDay?->is_active && ! $holiday && $hoursForDay->open_time < $hoursForDay->close_time;
+-            $start = $open ? substr($hoursForDay->open_time, 0, 5) : null;
+-            $end = $open ? substr($hoursForDay->close_time, 0, 5) : null;
+-            $customStart = $schedule?->shift_start === null ? null : substr($schedule->shift_start, 0, 5);
+-            $customEnd = $schedule?->shift_end === null ? null : substr($schedule->shift_end, 0, 5);
+-            $effectiveStart = $open && ! $schedule?->is_off ? max($start, $customStart ?? $start) : null;
+-            $effectiveEnd = $open && ! $schedule?->is_off ? min($end, $customEnd ?? $end) : null;
+-            $hasShift = $effectiveStart !== null && $effectiveEnd !== null && $effectiveStart < $effectiveEnd;
+-
+-            $days[] = [
+-                'date' => $day,
+-                'garage_start' => $start,
+-                'garage_end' => $end,
+-                'garage_holiday' => $holiday !== null,
+-                'holiday_reason' => $holiday?->reason,
+-                'mode' => $schedule?->is_off ? 'OFF' : ($customStart !== null || $customEnd !== null ? 'SHIFT' : 'DEFAULT'),
+-                'shift_start' => $customStart,
+-                'shift_end' => $customEnd,
+-                'effective_start' => $hasShift ? $effectiveStart : null,
+-                'effective_end' => $hasShift ? $effectiveEnd : null,
+-                'note' => $schedule?->note,
+-                'revision' => hash('sha256', serialize([
+-                    $technician->id, $day, $schedule?->id, $customStart, $customEnd, $schedule?->is_off, $schedule?->note,
+-                ])),
+-            ];
++            $days[] = $this->day($technician->id, $day, $hours->get($date->dayOfWeek), $holidays->get($day), $schedules->get($day));
+         }
+ 
+         return $days;
+     }
++
++    public function forTechnicians(array $technicianIds, CarbonImmutable $date, bool $lock): array
++    {
++        $day = $date->toDateString();
++        $hours = WorkingHour::query()->where('day_of_week', $date->dayOfWeek)->when($lock, fn ($query) => $query->lockForUpdate())->first();
++        $holiday = Holiday::query()->where('holiday_date', '>=', $day)
++            ->where('holiday_date', '<', $date->addDay()->toDateString())->when($lock, fn ($query) => $query->lockForUpdate())->first();
++        $schedules = TechnicianSchedule::query()->where('work_date', $day)
++            ->whereIn('technician_id', $technicianIds)->orderBy('technician_id')->when($lock, fn ($query) => $query->lockForUpdate())->get()->keyBy('technician_id');
++        $windows = [];
++        foreach ($technicianIds as $id) {
++            $windows[$id] = $this->day($id, $day, $hours, $holiday, $schedules->get($id));
++        }
++
++        return $windows;
++    }
++
++    private function day(int $technicianId, string $day, ?WorkingHour $hoursForDay, ?Holiday $holiday, ?TechnicianSchedule $schedule): array
++    {
++        $open = $hoursForDay?->is_active && ! $holiday && $hoursForDay->open_time < $hoursForDay->close_time;
++        $start = $open ? substr($hoursForDay->open_time, 0, 5) : null;
++        $end = $open ? substr($hoursForDay->close_time, 0, 5) : null;
++        $customStart = $schedule?->shift_start === null ? null : substr($schedule->shift_start, 0, 5);
++        $customEnd = $schedule?->shift_end === null ? null : substr($schedule->shift_end, 0, 5);
++        $effectiveStart = $open && ! $schedule?->is_off ? max($start, $customStart ?? $start) : null;
++        $effectiveEnd = $open && ! $schedule?->is_off ? min($end, $customEnd ?? $end) : null;
++        $hasShift = $effectiveStart !== null && $effectiveEnd !== null && $effectiveStart < $effectiveEnd;
++
++        return [
++            'date' => $day,
++            'garage_start' => $start,
++            'garage_end' => $end,
++            'garage_holiday' => $holiday !== null,
++            'holiday_reason' => $holiday?->reason,
++            'mode' => $schedule?->is_off ? 'OFF' : ($customStart !== null || $customEnd !== null ? 'SHIFT' : 'DEFAULT'),
++            'shift_start' => $customStart,
++            'shift_end' => $customEnd,
++            'effective_start' => $hasShift ? $effectiveStart : null,
++            'effective_end' => $hasShift ? $effectiveEnd : null,
++            'note' => $schedule?->note,
++            'revision' => hash('sha256', serialize([
++                $technicianId, $day, $schedule?->id, $customStart, $customEnd, $schedule?->is_off, $schedule?->note,
++            ])),
++        ];
++    }
+ }
+diff --git a/backend/app/Services/WorkItemAssignmentService.php b/backend/app/Services/WorkItemAssignmentService.php
+new file mode 100644
+index 0000000..39b0b87
+--- /dev/null
++++ b/backend/app/Services/WorkItemAssignmentService.php
+@@ -0,0 +1,285 @@
++<?php
++
++namespace App\Services;
++
++use App\Models\Account;
++use App\Models\Employee;
++use App\Models\RepairOrder;
++use App\Models\Service;
++use App\Models\TechnicianProfile;
++use App\Models\WorkItem;
++use App\Models\WorkItemAssignment as Staffing;
++use App\Support\GarageDay;
++use Carbon\CarbonImmutable;
++use Illuminate\Database\Eloquent\Builder;
++use Illuminate\Database\Eloquent\Collection;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Gate;
++
++class WorkItemAssignmentService
++{
++    public function __construct(private readonly TechnicianMatchingService $matching) {}
++
++    public function assertAssignable(RepairOrder $order, WorkItem $item): void
++    {
++        abort_unless(in_array($order->status, [RepairOrder::IN_PROGRESS, RepairOrder::WAITING_FOR_PARTS], true)
++            && in_array($item->status, [WorkItem::PENDING, WorkItem::IN_PROGRESS], true), 409, 'Hạng mục hiện không thể phân công.');
++    }
++
++    public function replacement(WorkItem $item, int $id): Staffing
++    {
++        return $item->staffAssignments()->findOrFail($id);
++    }
++
++    public function save(WorkItem $item, Account $actor, array $data, CarbonImmutable $start, CarbonImmutable $end): Staffing
++    {
++        $previous = isset($data['replace_id']) ? $this->replacement($item, $data['replace_id']) : null;
++
++        return DB::transaction(function () use ($item, $actor, $data, $start, $end, $previous): Staffing {
++            [$order, $item] = $this->lockWork($item);
++            $this->assertAssignable($order, $item);
++            $this->lockService($item);
++            $technician = $this->lockTechnicians(array_filter([$data['technician_id'], $previous?->technician_id]))
++                ->firstWhere('id', (int) $data['technician_id']);
++            abort_if($technician === null, 422, 'Không tìm thấy kỹ thuật viên.');
++
++            $active = $item->staffAssignments()->active()->orderBy('id')->lockForUpdate()->get();
++            if ($previous) {
++                $previous = $active->find($previous->id);
++                abort_unless($previous && $previous->role === $data['role'], 409, 'Phân công đã thay đổi. Vui lòng tải lại.');
++            }
++            $lead = $active->firstWhere('role', Staffing::LEAD);
++            $role = $data['role'];
++            abort_if($role === Staffing::LEAD && $lead && $lead->id !== $previous?->id, 409, 'Hạng mục đã có thợ chính.');
++            abort_if($role === Staffing::ASSISTANT && ! $lead, 409, 'Cần chỉ định thợ chính trước khi thêm thợ hỗ trợ.');
++
++            $result = $this->matching->evaluate($item, $role, $start, $end, $previous?->id, new Collection([$technician]));
++            abort_if($result['eligible'] === [], 409, implode(' ', $result['excluded'][0]['reasons'] ?? $result['warnings']));
++
++            if ($previous) {
++                $this->transition($previous, Staffing::REPLACED, 'REPLACED', $actor, $data['note']);
++            }
++            $assignment = $item->staffAssignments()->create([
++                'technician_id' => $technician->id,
++                'role' => $role,
++                'status' => Staffing::ASSIGNED,
++                'planned_start' => $start,
++                'planned_end' => $end,
++                'assigned_by' => $actor->id,
++                'assigned_at' => now(),
++                'note' => $data['note'] ?? null,
++            ]);
++            $assignment->setRelation('workItem', $item)->setRelation('technician', $technician);
++            $this->event($assignment, 'ASSIGNED', $actor, null, $data['note'] ?? null);
++            if ($role === Staffing::LEAD) {
++                $item->update(['technician_id' => $technician->id]);
++            }
++
++            return $assignment;
++        }, 3);
++    }
++
++    public function cancel(WorkItem $item, Staffing $assignment, Account $actor, string $reason): Staffing
++    {
++        return DB::transaction(function () use ($item, $assignment, $actor, $reason): Staffing {
++            [$order, $item] = $this->lockWork($item);
++            $this->assertAssignable($order, $item);
++            $this->lockTechnicians([$assignment->technician_id]);
++            $assignment = $item->staffAssignments()->active()->lockForUpdate()->find($assignment->id);
++            abort_if($assignment === null, 409, 'Phân công đã thay đổi.');
++            $this->transition($assignment, Staffing::CANCELLED, 'CANCELLED', $actor, $reason);
++            if ($assignment->role === Staffing::LEAD) {
++                $item->update(['technician_id' => null]);
++            }
++
++            return $assignment;
++        }, 3);
++    }
++
++    public function participation(WorkItem $item, Staffing $assignment, Account $actor, string $action): Staffing
++    {
++        return DB::transaction(function () use ($item, $assignment, $actor, $action): Staffing {
++            [$order, $item] = $this->lockWork($item);
++            $this->assertAssignable($order, $item);
++            $this->lockService($item);
++            $profiles = $this->lockTechnicians([$assignment->technician_id]);
++            $assignment = $item->staffAssignments()->active()->lockForUpdate()->find($assignment->id);
++            abort_if($assignment === null || $item->status !== WorkItem::IN_PROGRESS, 409, 'Hạng mục hoặc phân công không còn đang xử lý.');
++            if ($action === 'start' && $assignment->status === Staffing::IN_PROGRESS) {
++                return $assignment;
++            }
++            if ($action === 'start') {
++                abort_if($assignment->role === Staffing::ASSISTANT && ! $item->staffAssignments()->where('role', Staffing::LEAD)
++                    ->where('status', Staffing::IN_PROGRESS)->exists(), 409, 'Thợ chính hiện tại chưa bắt đầu.');
++                abort_unless($order->status === RepairOrder::IN_PROGRESS, 409, 'Phiếu chưa sẵn sàng để bắt đầu công việc.');
++                $this->begin($item, $assignment, $profiles->find($assignment->technician_id), $actor);
++            } else {
++                abort_unless($assignment->started_at !== null && $assignment->role === Staffing::ASSISTANT, 409, 'Chỉ kết thúc riêng thợ hỗ trợ đã bắt đầu. Thợ chính kết thúc qua trạng thái hạng mục.');
++                $this->transition($assignment, Staffing::COMPLETED, 'COMPLETED', $actor);
++            }
++
++            return $assignment;
++        }, 3);
++    }
++
++    public function changeWorkStatus(WorkItem $item, string $status, ?Account $actor, ?int $expectedLead): WorkItem
++    {
++        return DB::transaction(function () use ($item, $status, $actor, $expectedLead): WorkItem {
++            [$order, $item] = $this->lockWork($item);
++            if ($actor) {
++                Gate::forUser($actor)->authorize('update', $item);
++            }
++            if ($item->staffAssignments()->exists()) {
++                if ($status === $item->status) {
++                    return $item;
++                }
++                $this->assertAssignable($order, $item);
++                abort_unless(match ($item->status) {
++                    WorkItem::PENDING => in_array($status, [WorkItem::IN_PROGRESS, WorkItem::CANCELLED], true),
++                    WorkItem::IN_PROGRESS => in_array($status, [WorkItem::COMPLETED, WorkItem::CANCELLED], true),
++                    default => false,
++                }, 409, 'Chuyển trạng thái hạng mục không hợp lệ.');
++                $ids = $item->staffAssignments()->active()->pluck('technician_id')->all();
++                if ($status === WorkItem::IN_PROGRESS) {
++                    $this->lockService($item);
++                }
++                $profiles = $this->lockTechnicians($ids);
++                $assignments = $item->staffAssignments()->active()->orderBy('id')->lockForUpdate()->get();
++                $lead = $assignments->firstWhere('role', Staffing::LEAD);
++                abort_if($status !== WorkItem::CANCELLED && $lead?->id !== $expectedLead, 409, 'Thợ chính đã thay đổi. Hãy tải lại hạng mục.');
++                if ($status === WorkItem::IN_PROGRESS) {
++                    abort_if(! $lead || $order->status !== RepairOrder::IN_PROGRESS, 409, 'Cần thợ chính và phiếu đang sửa để bắt đầu hạng mục.');
++                    $this->begin($item, $lead, $profiles->find($lead->technician_id), $actor);
++                } else {
++                    abort_if($status === WorkItem::COMPLETED && $lead?->status !== Staffing::IN_PROGRESS, 409, 'Thợ chính hiện tại phải xác nhận bắt đầu trước khi hoàn tất.');
++                    $this->finishAssignments($assignments, $status === WorkItem::CANCELLED, $actor);
++                    if ($status === WorkItem::CANCELLED || $lead?->started_at === null) {
++                        $item->technician_id = null;
++                    }
++                }
++            }
++            $item->status = $status;
++            if ($status === WorkItem::IN_PROGRESS) {
++                $item->started_at ??= now();
++            }
++            if ($status === WorkItem::COMPLETED) {
++                $item->completed_at = now();
++            }
++            $item->save();
++
++            return $item;
++        }, 3);
++    }
++
++    /** The caller holds the repair order lock in its closing transaction. */
++    public function closeOrder(RepairOrder $order, ?Account $actor, string $reason): void
++    {
++        $items = $order->workItems()->has('staffAssignments')->whereIn('status', [WorkItem::PENDING, WorkItem::IN_PROGRESS])
++            ->orderBy('id')->lockForUpdate()->get();
++        $active = Staffing::query()->active()->whereIn('work_item_id', $items->modelKeys());
++        $this->lockTechnicians((clone $active)->pluck('technician_id')->all());
++        $this->finishAssignments($active->orderBy('id')->lockForUpdate()->get(), true, $actor, $reason);
++        foreach ($items as $item) {
++            $item->update(['status' => WorkItem::CANCELLED, 'technician_id' => null]);
++        }
++    }
++
++    private function lockWork(WorkItem $item): array
++    {
++        return [
++            RepairOrder::query()->lockForUpdate()->findOrFail($item->repair_order_id),
++            WorkItem::query()->lockForUpdate()->findOrFail($item->id),
++        ];
++    }
++
++    private function lockTechnicians(array $ids): Collection
++    {
++        if ($ids === []) {
++            return new Collection;
++        }
++        // Staff and schedule edits use the same employee row before writing technician state.
++        $employees = Employee::query()->whereHas('technicianProfile', fn (Builder $query) => $query->whereKey($ids))
++            ->orderBy('employees.id')->lockForUpdate()->get()->keyBy('id');
++        $accounts = Account::query()->whereKey($employees->pluck('account_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
++        $profiles = TechnicianProfile::query()->whereKey($ids)->orderBy('id')->lockForUpdate()->get();
++        foreach ($profiles as $profile) {
++            $employee = $employees[$profile->employee_id];
++            $profile->setRelation('employee', $employee->setRelation('account', $accounts->get($employee->account_id)));
++        }
++
++        return $profiles;
++    }
++
++    private function lockService(WorkItem $item): void
++    {
++        $item->setRelation('service', $item->service_id === null ? null : Service::query()->lockForUpdate()->find($item->service_id));
++    }
++
++    private function begin(WorkItem $item, Staffing $assignment, ?TechnicianProfile $profile, ?Account $actor): void
++    {
++        if ($assignment->status === Staffing::IN_PROGRESS) {
++            return;
++        }
++        $now = now()->toImmutable()->utc();
++        $local = $now->setTimezone(GarageDay::TIMEZONE);
++        abort_if($profile === null || $now >= $assignment->planned_end
++            || ! $local->isSameDay($assignment->planned_end->setTimezone(GarageDay::TIMEZONE)), 409, 'Khung đã đặt không còn phù hợp. Hãy đổi ca trước khi bắt đầu.');
++        $result = $this->matching->evaluate($item, $assignment->role, $now, $assignment->planned_end, $assignment->id, new Collection([$profile]));
++        abort_if($result['eligible'] === [], 409, implode(' ', $result['excluded'][0]['reasons'] ?? $result['warnings']));
++        $conflict = Staffing::query()->active()->where('technician_id', $assignment->technician_id)
++            ->whereKeyNot($assignment->id)
++            ->where(fn (Builder $query) => $query->where('status', Staffing::IN_PROGRESS)
++                ->orWhere(fn (Builder $query) => $query->where('planned_start', '<', $assignment->planned_end)
++                    ->where('planned_end', '>', $now)))
++            ->orderBy('id')->lockForUpdate()->first();
++        abort_if($conflict !== null, 409, 'Thời gian thực tế xung đột với một hạng mục khác.');
++        $this->transition($assignment, Staffing::IN_PROGRESS, 'STARTED', $actor);
++    }
++
++    private function finishAssignments(Collection $assignments, bool $cancelled, ?Account $actor, ?string $reason = null): void
++    {
++        foreach ($assignments as $assignment) {
++            $status = match (true) {
++                $cancelled => Staffing::CANCELLED,
++                $assignment->role === Staffing::LEAD && $assignment->started_at !== null => Staffing::COMPLETED,
++                default => Staffing::RELEASED,
++            };
++            $this->transition($assignment, $status, $status, $actor, $reason);
++        }
++    }
++
++    private function snapshot(Staffing $assignment): array
++    {
++        return $assignment->only(['technician_id', 'role', 'status', 'planned_start', 'planned_end', 'started_at', 'ended_at']);
++    }
++
++    private function transition(Staffing $assignment, string $status, string $event, ?Account $actor, ?string $reason = null): void
++    {
++        $before = $this->snapshot($assignment);
++        $assignment->status = $status;
++        if ($status === Staffing::IN_PROGRESS) {
++            $assignment->started_at = now();
++        } elseif ($assignment->started_at !== null) {
++            $assignment->ended_at = now();
++        }
++        $assignment->save();
++        $this->event($assignment, $event, $actor, $before, $reason);
++    }
++
++    private function event(Staffing $assignment, string $type, ?Account $actor, ?array $before, ?string $reason): void
++    {
++        $assignment->events()->create([
++            'actor_id' => $actor?->id,
++            'event_type' => $type,
++            'occurred_at' => now(),
++            'old_values' => $before,
++            'new_values' => $this->snapshot($assignment) + ($type === 'ASSIGNED' ? [
++                'technician_name' => $assignment->technician?->employee?->full_name,
++                'service_id' => $assignment->workItem?->service_id,
++                'service_name' => $assignment->workItem?->service?->name,
++                'work_item_description' => $assignment->workItem?->description,
++            ] : []),
++            'reason' => $reason,
++        ]);
++    }
++}
+diff --git a/backend/database/migrations/2026_12_06_000001_create_work_item_assignment_tables.php b/backend/database/migrations/2026_12_06_000001_create_work_item_assignment_tables.php
+new file mode 100644
+index 0000000..40f4fb8
+--- /dev/null
++++ b/backend/database/migrations/2026_12_06_000001_create_work_item_assignment_tables.php
+@@ -0,0 +1,53 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::create('work_item_assignments', function (Blueprint $table): void {
++            $table->id();
++            $table->foreignId('work_item_id')->constrained()->restrictOnDelete();
++            $table->foreignId('technician_id')->constrained('technician_profiles')->restrictOnDelete();
++            $table->foreignId('assigned_by')->nullable()->constrained('accounts')->nullOnDelete();
++            $table->string('role', 16);
++            $table->string('status', 20);
++            // Store garage-local input as UTC without a database-session timezone conversion.
++            $table->dateTime('planned_start');
++            $table->dateTime('planned_end');
++            $table->dateTime('assigned_at');
++            $table->dateTime('started_at')->nullable();
++            $table->dateTime('ended_at')->nullable();
++            $table->string('note', 500)->nullable();
++            $table->timestamps();
++
++            $active = "status IN ('ASSIGNED', 'IN_PROGRESS')";
++            $table->unsignedTinyInteger('active_slot')->nullable()->storedAs("CASE WHEN {$active} THEN 1 ELSE NULL END");
++            $table->unsignedTinyInteger('lead_slot')->nullable()->storedAs("CASE WHEN role = 'LEAD' AND {$active} THEN 1 ELSE NULL END");
++            $table->unique(['work_item_id', 'technician_id', 'active_slot'], 'wia_active_technician_unique');
++            $table->unique(['work_item_id', 'lead_slot'], 'wia_active_lead_unique');
++            $table->index(['technician_id', 'status', 'planned_start', 'planned_end'], 'wia_technician_window');
++        });
++
++        Schema::create('work_item_assignment_events', function (Blueprint $table): void {
++            $table->id();
++            $table->foreignId('assignment_id')->constrained('work_item_assignments')->restrictOnDelete();
++            $table->foreignId('actor_id')->nullable()->constrained('accounts')->nullOnDelete();
++            $table->string('event_type', 24);
++            $table->dateTime('occurred_at');
++            $table->json('old_values')->nullable();
++            $table->json('new_values')->nullable();
++            $table->string('reason', 500)->nullable();
++            $table->index(['assignment_id', 'occurred_at', 'id'], 'wiae_timeline');
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::dropIfExists('work_item_assignment_events');
++        Schema::dropIfExists('work_item_assignments');
++    }
++};
+diff --git a/backend/routes/api.php b/backend/routes/api.php
+index ce1a871..5485993 100644
+--- a/backend/routes/api.php
++++ b/backend/routes/api.php
+@@ -50,6 +50,7 @@
+ use App\Http\Controllers\Api\VehicleController;
+ use App\Http\Controllers\Api\VnpayController;
+ use App\Http\Controllers\Api\WorkingHoursController;
++use App\Http\Controllers\Api\WorkItemAssignmentController;
+ use App\Http\Controllers\Api\WorkItemController;
+ use App\Models\Account;
+ use App\Support\LiveStamp;
+@@ -481,6 +482,22 @@
+     |--------------------------------------------------------------------------
+     */
+ 
++    Route::prefix('work-items/{workItem}/staff-assignments')->whereNumber('workItem')->controller(WorkItemAssignmentController::class)->group(function (): void {
++        Route::middleware('role:'.Account::ROLE_ADMIN.','.Account::ROLE_ADVISOR)->group(function (): void {
++            Route::get('candidates', 'candidates');
++            Route::get('history', 'history');
++            Route::post('/', 'store')->middleware('idempotency:atomic');
++            Route::delete('{assignment}', 'destroy')->whereNumber('assignment')->middleware('idempotency:atomic');
++        });
++        Route::middleware('role:'.Account::ROLE_ADMIN.','.Account::ROLE_ADVISOR.','.Account::ROLE_TECHNICIAN)->group(function (): void {
++            Route::get('/', 'index');
++            Route::patch('{assignment}/participation', 'participation')->whereNumber('assignment')->middleware('idempotency:atomic');
++        });
++    });
++
++    Route::patch('work-items/{workItem}/status', [WorkItemController::class, 'updateStatus'])
++        ->middleware('role:'.Account::ROLE_ADMIN.','.Account::ROLE_ADVISOR.','.Account::ROLE_TECHNICIAN);
++
+     Route::middleware('role:'.Account::ROLE_ADVISOR.','.Account::ROLE_TECHNICIAN)->group(function (): void {
+ 
+         Route::controller(RepairOrderController::class)->group(function (): void {
+@@ -490,7 +507,6 @@
+ 
+         Route::controller(WorkItemController::class)->group(function (): void {
+             Route::get('repair-orders/{repairOrder}/work-items', 'index');
+-            Route::patch('work-items/{workItem}/status', 'updateStatus');
+             Route::post('repair-orders/{repairOrder}/used-parts', 'storeUsedPart');
+         });
+ 
+diff --git a/backend/tests/Feature/WorkItemStaffingTest.php b/backend/tests/Feature/WorkItemStaffingTest.php
+new file mode 100644
+index 0000000..158f0d0
+--- /dev/null
++++ b/backend/tests/Feature/WorkItemStaffingTest.php
+@@ -0,0 +1,398 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Models\Account;
++use App\Models\Customer;
++use App\Models\Employee;
++use App\Models\Holiday;
++use App\Models\Part;
++use App\Models\RepairOrder;
++use App\Models\Service;
++use App\Models\Specialty;
++use App\Models\TechnicianProfile;
++use App\Models\Vehicle;
++use App\Models\WorkingHour;
++use App\Models\WorkItem;
++use App\Models\WorkItemAssignment;
++use App\Models\WorkItemAssignmentEvent;
++use App\Services\RepairOrderService;
++use Illuminate\Database\UniqueConstraintViolationException;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Facades\Schema;
++use Tests\TestCase;
++
++class WorkItemStaffingTest extends TestCase
++{
++    use RefreshDatabase;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++        $this->travelTo(now()->setDate(2026, 12, 7)->setTime(1, 0));
++        WorkingHour::query()->create(['day_of_week' => 1, 'open_time' => '08:00', 'close_time' => '17:00', 'is_active' => true]);
++    }
++
++    public function test_matching_separates_exclusions_and_uses_effective_skill_and_null_experience(): void
++    {
++        $this->actingAs(Account::factory()->advisor()->create());
++        $service = $this->service();
++        $skill = Specialty::query()->firstOrFail();
++        $service->specialtyRequirements()->attach($skill, ['minimum_level' => 'SENIOR']);
++        $item = $this->item($service);
++        $qualified = $this->technician(['level' => 'JUNIOR']);
++        $qualified->specialties()->attach($skill, ['level' => 'EXPERT']);
++        $fallback = $this->technician(['level' => 'SENIOR', 'experience_years' => 3]);
++        $fallback->specialties()->attach($skill);
++        $weak = $this->technician(['level' => 'EXPERT']);
++        $weak->specialties()->attach($skill, ['level' => 'JUNIOR']);
++        $missing = $this->technician();
++        $off = $this->technician();
++        $off->specialties()->attach($skill, ['level' => 'EXPERT']);
++        $off->schedules()->create(['work_date' => '2026-12-07', 'is_off' => true]);
++        $unavailable = $this->technician(['is_available' => false]);
++        $inactiveAccount = $this->technician();
++        $inactiveAccount->employee->account->update(['status' => Account::STATUS_LOCKED]);
++        $inactiveEmployee = $this->technician();
++        $inactiveEmployee->employee->update(['status' => 'INACTIVE']);
++        $wrongRole = $this->technician();
++        $wrongRole->employee->account->update(['role' => Account::ROLE_ADVISOR]);
++
++        $result = $this->getJson($this->url($item).'/candidates?role=LEAD&planned_start=2026-12-07T09%3A00')
++            ->assertOk()->assertJsonPath('planned_end', '2026-12-07T02:30:00+00:00')
++            ->assertJsonPath('eligible.0.technician_id', $qualified->id)
++            ->assertJsonPath('eligible.0.experience_years', null)->assertJsonPath('eligible.0.components.skill', 45)
++            ->assertJsonPath('eligible.0.components.experience', 0)
++            ->assertJsonPath('eligible.1.technician_id', $fallback->id)->json();
++        $this->assertEqualsCanonicalizing(
++            [$weak->id, $missing->id, $off->id, $unavailable->id, $inactiveAccount->id, $inactiveEmployee->id, $wrongRole->id],
++            array_column($result['excluded'], 'technician_id'),
++        );
++
++        $this->getJson($this->url($item).'/candidates?role=LEAD&planned_start=2026-12-07T17%3A00')->assertOk()->assertJsonCount(0, 'eligible');
++        Holiday::query()->create(['holiday_date' => '2026-12-07', 'reason' => 'QA holiday']);
++        $this->postJson($this->url($item), $this->payload($qualified))->assertConflict();
++    }
++
++    public function test_service_requirement_states_and_explicit_duration(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $item = $this->item($this->service(false), null);
++        $tech = $this->technician();
++        $body = $this->payload($tech);
++        $this->getJson($this->url($item).'/candidates?role=LEAD&planned_start=2026-12-07T09%3A00')->assertUnprocessable();
++        $this->postJson($this->url($item), $body)->assertConflict();
++        $item->service->forceFill(['specialty_requirements_configured' => true])->save();
++        $retired = Specialty::query()->firstOrFail();
++        $item->service->specialtyRequirements()->attach($retired, ['minimum_level' => 'JUNIOR']);
++        $retired->update(['is_active' => false]);
++        $this->postJson($this->url($item), $body)->assertConflict();
++        $item->service->specialtyRequirements()->detach();
++        $this->postJson($this->url($item), $body)->assertCreated()->assertJsonPath('data.technician_id', $tech->id);
++    }
++
++    public function test_conflicts_adjacent_windows_retries_and_assignment_history(): void
++    {
++        $this->actingAs(Account::factory()->advisor()->create());
++        $first = $this->item($this->service());
++        $second = $this->item($first->service);
++        $lead = $this->technician();
++        $assistant = $this->technician();
++        $next = $this->technician();
++        $headers = ['Idempotency-Key' => 'work-item-phase4-retry'];
++        $body = $this->payload($lead);
++        $created = $this->postJson($this->url($first), $body, $headers)->assertCreated()->json('data.id');
++        $this->postJson($this->url($first), $body, $headers)->assertCreated()->assertJsonPath('data.id', $created);
++        $this->assertDatabaseCount('work_item_assignments', 1);
++        $this->postJson($this->url($first), $this->payload($next))->assertConflict();
++        $this->postJson($this->url($second), $body)->assertConflict();
++        $this->postJson($this->url($second), [...$body, 'planned_start' => '2026-12-07T10:00', 'planned_end' => '2026-12-07T11:00'])->assertCreated();
++        $this->postJson($this->url($first), [...$body, 'role' => 'ASSISTANT'])->assertConflict();
++        $this->postJson($this->url($first), [...$this->payload($assistant), 'role' => 'ASSISTANT'])->assertCreated();
++        $this->postJson($this->url($first), [...$this->payload($next), 'replace_id' => $created])->assertUnprocessable();
++        $replacement = $this->postJson($this->url($first), [...$this->payload($next), 'replace_id' => $created, 'note' => 'QA change'])
++            ->assertCreated()->json('data.id');
++        $this->assertSame($next->id, $first->fresh()->technician_id);
++        $this->assertDatabaseHas('work_item_assignments', ['id' => $created, 'status' => 'REPLACED']);
++        $this->deleteJson($this->url($first).'/'.$replacement, ['reason' => 'QA cancellation'])->assertOk();
++        $this->assertNull($first->fresh()->technician_id);
++        $this->getJson($this->url($first).'/history')->assertOk()->assertJsonCount(5, 'data')
++            ->assertJsonPath('data.0.event_type', 'CANCELLED')->assertJsonPath('data.0.reason', 'QA cancellation')
++            ->assertJsonPath('data.2.event_type', 'REPLACED');
++    }
++
++    public function test_permissions_and_actual_work_are_scoped_to_lead_and_participating_helpers(): void
++    {
++        $advisor = Account::factory()->advisor()->create();
++        $this->actingAs($advisor);
++        $item = $this->item($this->service());
++        $lead = $this->technician();
++        $helper = $this->technician();
++        $unused = $this->technician();
++        $unfinished = $this->technician();
++        $outsider = $this->technician();
++        $leadAssignment = $this->postJson($this->url($item), $this->payload($lead))->assertCreated()->json('data.id');
++        $help = $this->postJson($this->url($item), [...$this->payload($helper), 'role' => 'ASSISTANT'])->assertCreated()->json('data.id');
++        $unusedId = $this->postJson($this->url($item), [...$this->payload($unused), 'role' => 'ASSISTANT'])->assertCreated()->json('data.id');
++        $unfinishedId = $this->postJson($this->url($item), [...$this->payload($unfinished), 'role' => 'ASSISTANT'])->assertCreated()->json('data.id');
++
++        $this->actingAs(Account::factory()->customer()->create())->getJson($this->url($item))->assertForbidden();
++        $this->actingAs($outsider->employee->account)->getJson($this->url($item))->assertForbidden();
++        $this->actingAs($helper->employee->account)->getJson($this->url($item))->assertOk()->assertJsonCount(1, 'data')
++            ->assertJsonMissingPath('data.0.assigned_by');
++        $this->patchJson('/api/work-items/'.$item->id.'/status', ['status' => 'IN_PROGRESS'])->assertForbidden();
++        $this->patchJson($this->url($item).'/'.$unusedId.'/participation', ['action' => 'start'])->assertNotFound();
++        $this->getJson($this->url($item).'/history')->assertForbidden();
++        $part = Part::query()->create(['sku' => 'QA-STOCK-41', 'name' => 'QA part', 'unit' => 'cái']);
++        $partsUri = '/api/repair-orders/'.$item->repair_order_id.'/used-parts';
++        $partInput = ['work_item_id' => $item->id, 'part_id' => $part->id, 'quantity' => 1];
++        $this->postJson($partsUri, $partInput)->assertForbidden();
++        $leadAccount = $lead->employee->account;
++        $leadAccount->update(['status' => Account::STATUS_LOCKED]);
++        $this->actingAs($leadAccount)->getJson($this->url($item))->assertForbidden();
++        $leadAccount->update(['status' => Account::STATUS_ACTIVE]);
++
++        $this->actingAs($lead->employee->account)->patchJson('/api/work-items/'.$item->id.'/status', ['status' => 'IN_PROGRESS'])->assertOk();
++        $this->actingAs($helper->employee->account)->patchJson($this->url($item).'/'.$help.'/participation', ['action' => 'start'])->assertOk();
++        // The actor now reaches stock validation, which rejects an unapproved part.
++        $this->postJson($partsUri, $partInput)->assertUnprocessable();
++        $this->patchJson($this->url($item).'/'.$help.'/participation', ['action' => 'finish'])->assertOk();
++        $this->postJson($partsUri, $partInput)->assertForbidden();
++        $this->actingAs($unfinished->employee->account)->patchJson($this->url($item).'/'.$unfinishedId.'/participation', ['action' => 'start'])->assertOk();
++        $this->travel(5)->minutes();
++        $this->actingAs($lead->employee->account)->patchJson('/api/work-items/'.$item->id.'/status', ['status' => 'COMPLETED'])->assertOk();
++        $released = WorkItemAssignment::query()->findOrFail($unfinishedId);
++        $this->assertSame('RELEASED', $released->status);
++        $this->assertSame(300, $released->ended_at->timestamp - $released->started_at->timestamp);
++        $this->assertDatabaseHas('work_item_assignments', ['id' => $leadAssignment, 'status' => 'COMPLETED']);
++        $this->assertDatabaseHas('work_item_assignments', ['id' => $help, 'status' => 'COMPLETED']);
++        $this->assertDatabaseHas('work_item_assignments', ['id' => $unusedId, 'status' => 'RELEASED', 'started_at' => null]);
++        $this->assertSame($lead->id, $item->fresh()->technician_id);
++        $this->getJson('/api/repair-orders/'.$item->repair_order_id.'/work-items')->assertOk()->assertJsonCount(1);
++    }
++
++    public function test_overrun_blocks_next_start_and_closing_order_releases_reservations(): void
++    {
++        $advisor = Account::factory()->advisor()->create();
++        $this->actingAs($advisor);
++        $first = $this->item($this->service());
++        $second = $this->item($first->service);
++        $tech = $this->technician();
++        $this->postJson($this->url($first), $this->payload($tech))->assertCreated();
++        $this->postJson($this->url($second), [...$this->payload($tech), 'planned_start' => '2026-12-07T10:00', 'planned_end' => '2026-12-07T11:00'])->assertCreated();
++        $this->patchJson('/api/work-items/'.$first->id.'/status', ['status' => 'IN_PROGRESS'])->assertOk();
++        $overlapsActual = $this->item($first->service);
++        $this->postJson($this->url($overlapsActual), [...$this->payload($tech), 'planned_start' => '2026-12-07T08:00', 'planned_end' => '2026-12-07T09:00'])
++            ->assertConflict();
++        $this->travelTo(now()->setTime(3, 5));
++        $this->getJson($this->url($first))->assertOk()->assertJsonPath('data.0.overrun', true)
++            ->assertJsonPath('data.0.next_planned_start', '2026-12-07T03:00:00+00:00');
++        $this->patchJson('/api/work-items/'.$second->id.'/status', ['status' => 'IN_PROGRESS'])->assertConflict();
++        app(RepairOrderService::class)->closeRepairOrder($first->repairOrder, 'OTHER', 'QA close', $advisor);
++        $this->assertDatabaseHas('work_item_assignments', ['work_item_id' => $first->id, 'status' => 'CANCELLED']);
++        $this->patchJson('/api/work-items/'.$second->id.'/status', ['status' => 'IN_PROGRESS'])->assertOk();
++    }
++
++    public function test_replacement_preserves_real_participation_and_requires_new_lead_to_start(): void
++    {
++        $this->actingAs(Account::factory()->advisor()->create());
++        $item = $this->item($this->service());
++        $lead = $this->technician();
++        $next = $this->technician();
++        $helper = $this->technician();
++        $uri = $this->url($item);
++        $status = '/api/work-items/'.$item->id.'/status';
++        $id = $this->postJson($uri, $this->payload($lead))->assertCreated()->json('data.id');
++        $helperId = $this->postJson($uri, [...$this->payload($helper), 'role' => 'ASSISTANT'])->assertCreated()->json('data.id');
++        $this->patchJson($status, ['status' => 'IN_PROGRESS'])->assertOk();
++        $this->patchJson($uri.'/'.$helperId.'/participation', ['action' => 'start'])->assertOk();
++
++        $this->travel(15)->minutes();
++        $newId = $this->postJson($uri, [...$this->payload($next), 'replace_id' => $id, 'note' => 'QA substitution'])
++            ->assertCreated()->json('data.id');
++        $old = WorkItemAssignment::query()->findOrFail($id);
++        $this->assertSame('REPLACED', $old->status);
++        $this->assertSame(900, $old->ended_at->timestamp - $old->started_at->timestamp);
++        $this->assertDatabaseHas('work_item_assignments', ['id' => $helperId, 'status' => 'IN_PROGRESS']);
++        $this->patchJson($status, ['status' => 'COMPLETED'])->assertConflict();
++
++        $next->update(['is_available' => false]);
++        $this->patchJson($uri.'/'.$newId.'/participation', ['action' => 'start'])->assertConflict();
++        $this->assertDatabaseHas('work_item_assignments', ['id' => $newId, 'started_at' => null]);
++        $this->deleteJson($uri.'/'.$newId, ['reason' => 'QA withdrawal'])->assertOk();
++        $this->assertDatabaseHas('work_item_assignments', ['id' => $newId, 'started_at' => null, 'ended_at' => null]);
++        $this->patchJson($status, ['status' => 'COMPLETED'])->assertConflict();
++        $this->patchJson($uri.'/'.$helperId.'/participation', ['action' => 'finish'])->assertOk();
++    }
++
++    public function test_start_rechecks_calendar_requirements_and_scope_without_revoking_running_work(): void
++    {
++        $advisor = Account::factory()->advisor()->create();
++        $this->actingAs($advisor);
++        $service = $this->service();
++        $item = $this->item($service);
++        $lead = $this->technician();
++        $uri = $this->url($item);
++        $status = '/api/work-items/'.$item->id.'/status';
++        $id = $this->postJson($uri, $this->payload($lead))->assertCreated()->json('data.id');
++        $this->actingAs(Account::factory()->advisor()->create())->getJson($uri)->assertForbidden();
++        $this->patchJson($status, ['status' => 'IN_PROGRESS'])->assertForbidden();
++
++        $this->actingAs($lead->employee->account)->getJson('/api/repair-orders/'.$item->repair_order_id)->assertForbidden();
++        $this->getJson('/api/repair-orders/'.$item->repair_order_id.'/work-items')->assertOk()->assertJsonCount(1);
++        $this->actingAs($advisor);
++        $lead->employee->update(['status' => 'INACTIVE']);
++        $this->patchJson($status, ['status' => 'IN_PROGRESS'])->assertConflict();
++        $lead->employee->update(['status' => 'ACTIVE']);
++        $schedule = $lead->schedules()->create(['work_date' => '2026-12-07', 'is_off' => true]);
++        $this->patchJson($status, ['status' => 'IN_PROGRESS'])->assertConflict();
++        $schedule->update(['is_off' => false, 'shift_start' => '09:00', 'shift_end' => '17:00']);
++        $this->patchJson($status, ['status' => 'IN_PROGRESS'])->assertConflict();
++        $this->travel(70)->minutes();
++        $skill = Specialty::query()->firstOrFail();
++        $service->specialtyRequirements()->attach($skill, ['minimum_level' => 'SENIOR']);
++        $this->patchJson($status, ['status' => 'IN_PROGRESS'])->assertConflict();
++        $lead->specialties()->attach($skill, ['level' => 'EXPERT']);
++        $this->patchJson($status, ['status' => 'IN_PROGRESS'])->assertOk();
++        $lead->update(['is_available' => false]);
++        $this->patchJson($uri.'/'.$id.'/participation', ['action' => 'start'])->assertOk();
++        $this->patchJson($status, ['status' => 'COMPLETED'])->assertOk();
++        $this->getJson($uri.'/history')->assertOk()->assertJsonPath('data.2.new_values.service_id', $service->id);
++    }
++
++    public function test_history_paginates_reschedules_and_keeps_original_names(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $item = $this->item($this->service());
++        $lead = $this->technician();
++        $lead->employee->update(['full_name' => 'QA original name']);
++        $uri = $this->url($item);
++        $body = $this->payload($lead);
++        $first = $this->postJson($uri, $body)->assertCreated()->json('data.id');
++        $id = $first;
++        for ($i = 0; $i < 8; $i++) {
++            $id = $this->postJson($uri, [...$body, 'replace_id' => $id, 'note' => 'QA reschedule'])
++                ->assertCreated()->json('data.id');
++        }
++        $this->patchJson('/api/work-items/'.$item->id.'/status', ['status' => 'IN_PROGRESS', 'lead_assignment_id' => $first])
++            ->assertConflict();
++        $this->assertDatabaseHas('work_item_assignments', ['id' => $id, 'started_at' => null, 'ended_at' => null]);
++        $lead->employee->update(['full_name' => 'QA renamed']);
++        $this->getJson($uri.'/history')->assertOk()->assertJsonPath('last_page', 2)->assertJsonCount(15, 'data');
++        $this->getJson($uri.'/history?page=2')->assertOk()->assertJsonCount(2, 'data')
++            ->assertJsonPath('data.1.technician_name', 'QA original name')->assertJsonPath('data.0.new_values.ended_at', null);
++    }
++
++    public function test_failed_event_rolls_back_assignment_and_idempotency_log(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $item = $this->item($this->service());
++        $profile = $this->technician();
++        WorkItemAssignmentEvent::creating(static function (): void {
++            throw new \RuntimeException('QA rollback event');
++        });
++
++        $this->postJson($this->url($item), $this->payload($profile), ['Idempotency-Key' => 'qa-failed-event'])->assertServerError();
++        $this->assertDatabaseCount('work_item_assignments', 0);
++        $this->assertDatabaseCount('work_item_assignment_events', 0);
++        $this->assertDatabaseMissing('idempotency_keys', ['idempotency_key' => 'qa-failed-event']);
++        $this->assertNull($item->fresh()->technician_id);
++    }
++
++    public function test_atomic_idempotency_replays_only_same_payload(): void
++    {
++        $this->actingAs(Account::factory()->advisor()->create());
++        $item = $this->item($this->service());
++        $tech = $this->technician();
++        $uri = $this->url($item);
++        $headers = ['Idempotency-Key' => 'assignment-review-atomic'];
++        $body = $this->payload($tech);
++        $assigned = $this->postJson($uri, $body, $headers)->assertCreated()->json('data.id');
++        $this->postJson($uri, [...$body, 'note' => 'Changed payload'], $headers)->assertConflict();
++        $this->postJson($uri, $body, $headers)->assertCreated()->assertJsonPath('data.id', $assigned);
++        $this->assertDatabaseCount('work_item_assignments', 1);
++        $this->assertDatabaseCount('work_item_assignment_events', 1);
++    }
++
++    public function test_database_guards_and_rollback_keep_legacy_projection(): void
++    {
++        $legacy = $this->technician();
++        $item = $this->item($this->service());
++        $item->update(['technician_id' => $legacy->id]);
++        $this->actingAs(Account::factory()->admin()->create())->getJson($this->url($item))->assertOk()
++            ->assertJsonPath('legacy_technician', $legacy->employee->full_name)->assertJsonCount(0, 'data');
++
++        $write = [
++            'technician_id' => $legacy->id, 'role' => WorkItemAssignment::LEAD, 'status' => WorkItemAssignment::ASSIGNED,
++            'planned_start' => now(), 'planned_end' => now()->addHour(), 'assigned_at' => now(),
++        ];
++        $first = $item->staffAssignments()->create($write);
++        $other = $this->technician();
++        foreach ([['technician_id' => $other->id], ['role' => WorkItemAssignment::ASSISTANT]] as $change) {
++            try {
++                $item->staffAssignments()->create([...$write, ...$change]);
++                $this->fail('The active uniqueness constraint must reject the row.');
++            } catch (UniqueConstraintViolationException) {
++                $this->assertDatabaseCount('work_item_assignments', 1);
++            }
++        }
++        $first->update(['status' => WorkItemAssignment::CANCELLED]);
++        $item->staffAssignments()->create($write);
++
++        $migration = require database_path('migrations/2026_12_06_000001_create_work_item_assignment_tables.php');
++        $migration->down();
++        try {
++            $this->assertFalse(Schema::hasTable('work_item_assignments'));
++            $this->assertFalse(Schema::hasTable('work_item_assignment_events'));
++            $this->assertDatabaseHas('work_items', ['id' => $item->id, 'technician_id' => $legacy->id]);
++            $this->assertTrue(Schema::hasTable('assignments'));
++        } finally {
++            $migration->up();
++        }
++    }
++
++    private function technician(array $values = []): TechnicianProfile
++    {
++        $account = Account::factory()->technician()->create();
++        $employee = Employee::factory()->create(['account_id' => $account->id, 'status' => 'ACTIVE']);
++
++        return TechnicianProfile::factory()->create(['employee_id' => $employee->id, 'is_available' => true, ...$values]);
++    }
++
++    private function service(bool $configured = true): Service
++    {
++        $service = Service::factory()->create();
++        $service->forceFill(['specialty_requirements_configured' => $configured])->save();
++
++        return $service;
++    }
++
++    private function item(Service $service, ?int $minutes = 30): WorkItem
++    {
++        $customer = Customer::factory()->create();
++        $account = auth()->user();
++        $advisor = $account?->role === Account::ROLE_ADVISOR
++            ? ($account->employee ?? Employee::factory()->create(['account_id' => $account->id]))
++            : Employee::factory()->create();
++        if ($account?->role === Account::ROLE_ADVISOR) {
++            $account->setRelation('employee', $advisor);
++        }
++        $order = RepairOrder::query()->create([
++            'repair_order_code' => fake()->unique()->regexify('QA-[A-Z0-9]{10}'),
++            'customer_id' => $customer->id, 'vehicle_id' => Vehicle::factory()->create(['customer_id' => $customer->id])->id,
++            'advisor_id' => $advisor->id, 'status' => RepairOrder::IN_PROGRESS,
++        ]);
++
++        return $order->workItems()->create(['service_id' => $service->id, 'description' => 'QA item', 'standard_minutes' => $minutes]);
++    }
++
++    private function payload(TechnicianProfile $profile): array
++    {
++        return ['role' => 'LEAD', 'technician_id' => $profile->id, 'planned_start' => '2026-12-07T09:00', 'planned_end' => '2026-12-07T10:00'];
++    }
++
++    private function url(WorkItem $item): string
++    {
++        return '/api/work-items/'.$item->id.'/staff-assignments';
++    }
++}
+diff --git a/frontend/src/pages/admin/RepairOrders.tsx b/frontend/src/pages/admin/RepairOrders.tsx
+index ad58380..1eecdda 100644
+--- a/frontend/src/pages/admin/RepairOrders.tsx
++++ b/frontend/src/pages/admin/RepairOrders.tsx
+@@ -1,4 +1,5 @@
+ import { useState } from "react";
++import { WorkItemStaffingButton } from "../shared/WorkItemStaffing";
+ import { Link } from "react-router-dom";
+ import { DataTable, Drawer, ErrorState, LoadingState, Pagination, SearchInput, type Column, NEWEST_FIRST, useTableSort } from "../../components/ui";
+ import { ServiceStoppedTag, StatusBadge } from "../../components/ui/Badge";
+@@ -18,7 +19,7 @@ const groupLabels: Record<OrderGroup, string> = {
+ };
+ const workItemLabel = { PENDING: "Chờ làm", IN_PROGRESS: "Đang làm", COMPLETED: "Hoàn thành", CANCELLED: "Đã huỷ" } as const;
+ 
+-/** Phiếu sửa chữa (Admin xem toàn xưởng) — dữ liệu thật từ /api/admin/repair-orders. Thao tác nghiệp vụ vẫn do Cố vấn thực hiện. */
++/** Admin tra cứu phiếu toàn xưởng và quản lý phân công cấp hạng mục. */
+ export default function RepairOrders() {
+   const [group, setGroup] = useState<Group>("all");
+   const [search, setSearch] = useState("");
+@@ -85,11 +86,12 @@ export default function RepairOrders() {
+         {selected.items.length === 0
+           ? <p className="text-small text-cs-muted">{selected.quotation_items.length ? "Báo giá chưa được duyệt, chưa tạo công việc." : "Chưa có báo giá."}</p>
+           : <ul className="flex flex-col gap-2 text-small">
+-            {selected.items.map((item, i) => <li key={`${item.name}-${i}`} className="flex items-center gap-3">
++            {selected.items.map(item => <li key={item.id} className="flex flex-wrap items-center gap-3">
+               <Icon name={item.status === "COMPLETED" ? "check" : item.status === "IN_PROGRESS" ? "refresh" : "clock"} size={16}
+                 className={item.status === "COMPLETED" ? "text-success" : item.status === "IN_PROGRESS" ? "text-cs-accent-text" : "text-cs-muted"}/>
+               <span className="min-w-0 flex-1 text-cs-text">{item.name}<ServiceStoppedTag status={item.service_status} className="ml-2"/><span className="block text-caption text-cs-muted">{workItemLabel[item.status]}{item.technician ? ` · ${item.technician}` : ""}</span></span>
+               {item.price > 0 && <span className="tabular-nums text-cs-text-2">{vnd(item.price)}</span>}
++              <WorkItemStaffingButton id={item.id} status={item.status} onChanged={() => { detail.reload(); list.reload(); }}/>
+             </li>)}
+           </ul>}
+       </PaneSection>
+@@ -146,7 +148,7 @@ export default function RepairOrders() {
+         <DataTable sort={tableSort.sort} onSort={tableSort.toggle} caption="Danh sách phiếu sửa chữa" columns={columns} rows={rows} rowKey={o => o.id}
+           loading={list.loading} error={list.error || undefined} onRetry={list.reload}
+           onRowClick={o => setSelectedId(o.id)} rowClassName={o => o.id === selectedId ? "bg-cs-soft/60" : ""}          footer={result && <Pagination page={result.meta.current_page} totalPages={result.meta.last_page} totalItems={result.meta.total} pageSize={result.meta.per_page} disabled={list.loading} onChange={setPage}/>}/>
+-        <p className="mt-3 flex items-center gap-2 text-caption text-cs-muted"><Icon name="info" size={14}/>Tiếp nhận, báo giá, phân công kỹ thuật viên do Cố vấn dịch vụ thực hiện; Admin theo dõi tại đây.</p>
++        <p className="mt-3 flex items-center gap-2 text-caption text-cs-muted"><Icon name="info" size={14}/>Cố vấn xử lý tiếp nhận và báo giá. Admin có thể quản lý phân công trong chi tiết hạng mục.</p>
+     </>
+     <Drawer open={selectedId !== null} onClose={() => setSelectedId(null)} title="Chi tiết phiếu sửa chữa" width="lg">{pane}</Drawer>
+   </AdminPage>;
+diff --git a/frontend/src/pages/advisor/AdvisorRepairProgress.tsx b/frontend/src/pages/advisor/AdvisorRepairProgress.tsx
+index a688f5f..34563f8 100644
+--- a/frontend/src/pages/advisor/AdvisorRepairProgress.tsx
++++ b/frontend/src/pages/advisor/AdvisorRepairProgress.tsx
+@@ -1,3 +1,4 @@
++import { WorkItemStaffingButton } from "../shared/WorkItemStaffing";
+ import { useState, type ReactNode } from "react";
+ import { Link, useSearchParams } from "react-router-dom";
+ import { EmptyState, ErrorState, LoadingState, Pagination, SearchInput } from "../../components/ui";
+@@ -249,8 +250,8 @@ function ProgressPreview({ id, version, onChanged }: { id: number; version: numb
+     { id: "notes", label: "Ghi chú", icon: "file" },
+   ];
+   const workActions = (w: (typeof items)[number]): ReactNode => !inRepair ? null
+-    : w.status === "PENDING" ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => workflowApi.updateWorkItem(w.id, "IN_PROGRESS"), "Đã bắt đầu công việc.")}>Bắt đầu</Button>
+-    : w.status === "IN_PROGRESS" ? <Button size="sm" variant="success" icon="check" disabled={busy} onClick={() => void run(() => workflowApi.updateWorkItem(w.id, "COMPLETED"), "Đã hoàn thành công việc.")}>Xong</Button>
++    : w.status === "PENDING" ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => workflowApi.updateWorkItem(w.id, "IN_PROGRESS", w.active_lead_id), "Đã bắt đầu công việc.")}>Bắt đầu</Button>
++    : w.status === "IN_PROGRESS" ? <Button size="sm" variant="success" icon="check" disabled={busy} onClick={() => void run(() => workflowApi.updateWorkItem(w.id, "COMPLETED", w.active_lead_id), "Đã hoàn thành công việc.")}>Xong</Button>
+     : null;
+ 
+   return <section className="adv-card adv-ro-detail" aria-label={`Tiến độ phiếu ${order.repair_order_code ?? ""}`}>
+@@ -300,9 +301,10 @@ function ProgressPreview({ id, version, onChanged }: { id: number; version: numb
+             <h3 className="adv-section-title border-b border-cs-border bg-cs-surface-2 px-4 py-3">Hạng mục công việc ({done}/{items.length} xong)</h3>
+             {items.length ? <ul className="divide-y divide-cs-border">{items.map(w => <li key={w.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+               <Icon name={w.status === "COMPLETED" ? "check" : w.status === "IN_PROGRESS" ? "refresh" : "clock"} size={18} className={w.status === "COMPLETED" ? "text-success-fg" : "text-cs-muted"}/>
+-              <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 font-medium text-cs-text">{w.service?.name || w.description || `Công việc #${w.id}`}<ServiceStoppedTag status={w.service?.status}/></span>
++              <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 font-medium text-cs-text">{w.description || w.service?.name || `Công việc #${w.id}`}<ServiceStoppedTag status={w.service?.status}/></span>
+                 {w.technician?.employee?.full_name && <span className="text-caption text-cs-muted">{w.technician.employee.full_name}</span>}</span>
+               <StatusBadge domain="workItem" status={w.status}/>
++              <WorkItemStaffingButton id={w.id} status={w.status} onChanged={onChanged}/>
+               {workActions(w)}
+             </li>)}</ul> : <p className="px-4 py-6 text-small text-cs-muted">Chưa có công việc. Công việc được tạo khi bắt đầu sửa từ các dịch vụ khách đã duyệt.</p>}
+           </div>
+@@ -323,12 +325,12 @@ function ProgressPreview({ id, version, onChanged }: { id: number; version: numb
+             <th className="px-3 py-2.5 text-right font-semibold">Phút chuẩn</th><th className="px-3 py-2.5 font-semibold">Trạng thái</th>
+           </tr></thead>
+           <tbody className="divide-y divide-cs-border">{items.map(w => <tr key={w.id} className="text-cs-text">
+-            <td className="px-3 py-2.5 font-medium"><span className="flex flex-wrap items-center gap-2">{w.service?.name || w.description}<ServiceStoppedTag status={w.service?.status}/></span></td>
++            <td className="px-3 py-2.5 font-medium"><span className="flex flex-wrap items-center gap-2">{w.description || w.service?.name}<ServiceStoppedTag status={w.service?.status}/></span></td>
+             <td className="px-3 py-2.5 text-cs-text-2">{w.technician?.employee?.full_name || "—"}</td>
+             <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-cs-text-2">{w.started_at ? dayTime(w.started_at) : "—"}</td>
+             <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-cs-text-2">{w.completed_at ? dayTime(w.completed_at) : "—"}</td>
+             <td className="px-3 py-2.5 text-right tabular-nums">{w.standard_minutes ?? "—"}</td>
+-            <td className="whitespace-nowrap px-3 py-2.5"><StatusBadge domain="workItem" status={w.status}/></td>
++            <td className="whitespace-nowrap px-3 py-2.5"><StatusBadge domain="workItem" status={w.status}/><div className="mt-1"><WorkItemStaffingButton id={w.id} status={w.status} onChanged={onChanged}/></div></td>
+           </tr>)}</tbody>
+         </table>
+       </div> : <p className="rounded-xl border border-dashed border-cs-border px-4 py-8 text-center text-small text-cs-muted">Chưa có công việc.</p>)}
+diff --git a/frontend/src/pages/advisor/RepairOrderPanels.tsx b/frontend/src/pages/advisor/RepairOrderPanels.tsx
+index f50bfae..48d37fe 100644
+--- a/frontend/src/pages/advisor/RepairOrderPanels.tsx
++++ b/frontend/src/pages/advisor/RepairOrderPanels.tsx
+@@ -1,3 +1,4 @@
++import { WorkItemStaffingButton } from "../shared/WorkItemStaffing";
+ import { fmtDateTime } from "../../services/adminApi";
+ import { useEffect, useMemo, useState, type FormEvent } from "react";
+ import { useAppFeedback } from "../../components/ui/feedbackContext";
+@@ -313,8 +314,9 @@ export function RepairPanel({ order, onChanged }: PanelProps) {
+     {workItems.length ? <ul className="space-y-1">{workItems.map(item => <li key={item.id} data-testid="work-item" className="flex min-h-9 items-center justify-between gap-3 text-sm">
+       <div className="flex min-w-0 items-center gap-2"><p className="min-w-0 truncate font-semibold text-cs-text" title={item.service?.name || item.description || undefined}>{item.service?.name || item.description || `Công việc #${item.id}`}</p><ServiceStoppedTag status={item.service?.status}/><StatusBadge domain="workItem" status={item.status} className="shrink-0"/></div>
+       {inRepair && <div className="flex shrink-0 gap-2">
+-        {item.status === "PENDING" && <Button size="sm" variant="secondary" disabled={working} onClick={() => void run(() => workflowApi.updateWorkItem(item.id, "IN_PROGRESS"), "Đã bắt đầu công việc.")}>Bắt đầu</Button>}
+-        {item.status === "IN_PROGRESS" && <Button size="sm" variant="success" icon="check" disabled={working} onClick={() => void run(() => workflowApi.updateWorkItem(item.id, "COMPLETED"), "Đã hoàn thành công việc.")}>Xong</Button>}
++        <WorkItemStaffingButton id={item.id} status={item.status} onChanged={() => { void onChanged("Đã cập nhật phân công."); }}/>
++        {item.status === "PENDING" && <Button size="sm" variant="secondary" disabled={working} onClick={() => void run(() => workflowApi.updateWorkItem(item.id, "IN_PROGRESS", item.active_lead_id), "Đã bắt đầu công việc.")}>Bắt đầu</Button>}
++        {item.status === "IN_PROGRESS" && <Button size="sm" variant="success" icon="check" disabled={working} onClick={() => void run(() => workflowApi.updateWorkItem(item.id, "COMPLETED", item.active_lead_id), "Đã hoàn thành công việc.")}>Xong</Button>}
+       </div>}
+     </li>)}</ul> : <p className="text-sm text-cs-muted">Báo giá không có dịch vụ nào được duyệt nên không có công việc.</p>}
+ 
+diff --git a/frontend/src/pages/shared/WorkItemStaffing.tsx b/frontend/src/pages/shared/WorkItemStaffing.tsx
+new file mode 100644
+index 0000000..b6163f3
+--- /dev/null
++++ b/frontend/src/pages/shared/WorkItemStaffing.tsx
+@@ -0,0 +1,210 @@
++import { useEffect, useEffectEvent, useRef, useState } from "react";
++import { Button, EmptyState, ErrorState, Field, Input, LoadingState, Modal, Pagination, Select, Textarea } from "../../components/ui";
++import { useAppFeedback } from "../../components/ui/feedbackContext";
++import { errorMessage } from "../../services/adminApi";
++import { useTechnicianQuery } from "../../services/adminTechnicianApi";
++import { workItemStaffingApi, type StaffAssignment, type StaffingRole, type StaffingWindow } from "../../services/workItemStaffingApi";
++
++const dateTime = new Intl.DateTimeFormat("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", dateStyle: "short", timeStyle: "short" });
++const display = (value: string | null) => value ? dateTime.format(new Date(value)) : "—";
++const roleLabels: Record<StaffingRole, string> = { LEAD: "Thợ chính", ASSISTANT: "Thợ hỗ trợ" };
++const eventLabels: Record<string, string> = { ASSIGNED: "Phân công", STARTED: "Bắt đầu", COMPLETED: "Hoàn thành", RELEASED: "Giải phóng ca", CANCELLED: "Hủy", REPLACED: "Đổi người hoặc ca" };
++
++export function WorkItemStaffingButton({ id, status, onChanged }: { id: number; status: string; onChanged?: () => void }) {
++  const [open, setOpen] = useState(false);
++  const changed = useRef(false);
++  return <>
++    <Button size="sm" icon="users" onClick={() => setOpen(true)}>{["PENDING", "IN_PROGRESS"].includes(status) ? "Phân công" : "Xem phân công"}</Button>
++    {open && <StaffingModal id={id} onChanged={() => { changed.current = true; }} onClose={() => {
++      setOpen(false);
++      if (changed.current) { changed.current = false; onChanged?.(); }
++    }}/>}
++  </>;
++}
++
++type Edit = { role: StaffingRole; replace?: StaffAssignment };
++type Mode = "current" | "history";
++
++function StaffingModal({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged?: () => void }) {
++  const [mode, setMode] = useState<Mode>("current");
++  const [editor, setEditor] = useState<Edit | null>(null);
++  const [cancelRow, setCancelRow] = useState<StaffAssignment | null>(null);
++  const [reason, setReason] = useState("");
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState("");
++  const gate = useRef(false);
++  const lastRequest = useRef<{ signature: string; key: string } | null>(null);
++  const list = useTechnicianQuery("work-staffing:" + id, signal => workItemStaffingApi.index(id, signal), true);
++  const { notify } = useAppFeedback();
++  const refresh = useEffectEvent(() => { if (!gate.current && !editor && !cancelRow && mode === "current") list.reload(); });
++  useEffect(() => {
++    const timer = window.setInterval(() => refresh(), 30000);
++    return () => window.clearInterval(timer);
++  }, []);
++
++  const act = async (signature: string, request: (key: string) => Promise<unknown>) => {
++    if (gate.current) return;
++    gate.current = true;
++    setBusy(true);
++    setError("");
++    if (lastRequest.current?.signature !== signature) lastRequest.current = { signature, key: crypto.randomUUID() };
++    try {
++      await request(lastRequest.current.key);
++      lastRequest.current = null;
++      setCancelRow(null);
++      setEditor(null);
++      setReason("");
++      list.reload();
++      onChanged?.();
++      notify("Đã cập nhật phân công.", "success");
++    } catch (issue) {
++      setError(errorMessage(issue));
++    } finally {
++      gate.current = false;
++      setBusy(false);
++    }
++  };
++  const changeView = (next: Mode) => { setMode(next); setEditor(null); setCancelRow(null); setError(""); };
++  const edit = (next: Edit | null) => { setEditor(next); setCancelRow(null); setError(""); };
++
++  return <Modal open dismissible={!busy} onClose={onClose} title="Phân công hạng mục" className="max-w-3xl">
++    <div className="mb-4 flex flex-wrap gap-2">
++      <Button size="sm" variant={mode === "current" ? "primary" : "secondary"} disabled={busy} onClick={() => changeView("current")}>Hiện tại</Button>
++      <Button size="sm" variant={mode === "history" ? "primary" : "secondary"} disabled={busy} onClick={() => changeView("history")}>Lịch sử thay đổi</Button>
++    </div>
++    {mode === "history" ? <History id={id}/> : <>
++      {list.error ? <ErrorState compact description={list.error} onRetry={list.reload}/> : list.loading ? <LoadingState compact/>
++        : list.data && <>
++          {list.data.legacy_technician && <p className="mb-3 text-small text-cs-muted">KTV trên dữ liệu cũ · {list.data.legacy_technician}. Chưa có sự kiện phân công cấp hạng mục.</p>}
++          {list.data.data.length === 0 && <EmptyState compact title="Chưa có phân công đang hiệu lực"/>}
++          <ul className="space-y-3">
++            {list.data.data.map(row => <li key={row.id} className="rounded-control border border-cs-border p-3">
++              <div className="flex flex-wrap items-start justify-between gap-2">
++                <div><b>{row.technician_name ?? "KTV #" + row.technician_id}</b> · {roleLabels[row.role]}
++                  <p className="text-small text-cs-muted">{display(row.planned_start)} → {display(row.planned_end)} · {row.status === "IN_PROGRESS" ? "Đang làm" : "Đã phân công"}</p>
++                </div>
++                {list.data?.can_assign && <div className="flex flex-wrap gap-2">
++                  <Button size="sm" disabled={busy} onClick={() => edit({ role: row.role, replace: row })}>Đổi người hoặc ca</Button>
++                  <Button size="sm" disabled={busy} onClick={() => { setEditor(null); setCancelRow(row); setReason(""); setError(""); }}>Hủy phân công</Button>
++                  {list.data.status === "IN_PROGRESS" && row.status === "ASSIGNED" && <Button size="sm" disabled={busy}
++                    onClick={() => void act("start:" + row.id, key => workItemStaffingApi.participate(id, row.id, "start", key))}>Ghi bắt đầu</Button>}
++                  {list.data.status === "IN_PROGRESS" && row.status === "IN_PROGRESS" && row.role === "ASSISTANT" && <Button size="sm" disabled={busy}
++                    onClick={() => void act("finish:" + row.id, key => workItemStaffingApi.participate(id, row.id, "finish", key))}>Ghi kết thúc</Button>}
++                </div>}
++              </div>
++              {row.note && <p className="text-small text-cs-muted">{row.note}</p>}
++              {row.overrun && <p className="mt-2 text-small text-warning-fg" role="status">Đã quá giờ dự kiến. {row.next_planned_start ? "Ca kế tiếp có thể bị ảnh hưởng: " + display(row.next_planned_start) : "Thời gian làm thực tế chưa kết thúc."}</p>}
++            </li>)}
++          </ul>
++          {list.data.can_assign && !editor && !cancelRow && <div className="mt-3 flex flex-wrap gap-2">
++            {list.data.data.some(row => row.role === "LEAD")
++              ? <Button disabled={busy} onClick={() => edit({ role: "ASSISTANT" })}>Thêm thợ hỗ trợ</Button>
++              : <Button variant="primary" disabled={busy} onClick={() => edit({ role: "LEAD" })}>Chọn thợ chính</Button>}
++          </div>}
++          {editor && list.data.can_assign && <AssignmentForm key={editor.replace?.id ?? editor.role}
++            id={id} edit={editor} standardMinutes={list.data.standard_minutes} busy={busy} onCancel={() => edit(null)}
++            onSave={input => act("save:" + JSON.stringify(input), key => workItemStaffingApi.save(id, input, key))}/>}
++          {cancelRow && <fieldset disabled={busy} className="mt-4 space-y-3 rounded-control border border-cs-border p-3">
++            <Field label={"Lý do hủy · " + (cancelRow.technician_name ?? roleLabels[cancelRow.role])} required>
++              <Textarea value={reason} maxLength={500} onChange={event => setReason(event.target.value)}/>
++            </Field>
++            <div className="flex flex-wrap gap-2">
++              <Button onClick={() => setCancelRow(null)}>Quay lại</Button>
++              <Button variant="primary" loading={busy} disabled={!reason.trim()}
++                onClick={() => void act("cancel:" + cancelRow.id + ":" + reason.trim(), key => workItemStaffingApi.cancel(id, cancelRow.id, reason.trim(), key))}>Xác nhận hủy</Button>
++            </div>
++          </fieldset>}
++        </>}
++      {error && <ErrorState compact description={error} onRetry={list.reload}/>}
++    </>}
++  </Modal>;
++}
++
++const garageDateTime = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh", dateStyle: "short", timeStyle: "short" });
++const inputTime = (value?: string) => value ? garageDateTime.format(new Date(value)).replace(" ", "T") : "";
++
++function AssignmentForm({ id, edit, standardMinutes, busy, onSave, onCancel }: {
++  id: number; edit: Edit; standardMinutes: number | null; busy: boolean;
++  onSave: (input: StaffingWindow & { technician_id: number; note?: string }) => Promise<void>; onCancel: () => void;
++}) {
++  const [start, setStart] = useState(() => inputTime(edit.replace?.planned_start));
++  const [end, setEnd] = useState(() => inputTime(edit.replace?.planned_end));
++  const [note, setNote] = useState("");
++  const [selected, setSelected] = useState("");
++  const [window, setWindow] = useState<StaffingWindow | null>(null);
++  const [version, setVersion] = useState(0);
++  const clear = () => { setWindow(null); setSelected(""); };
++  return <fieldset disabled={busy} className="mt-4 space-y-3 rounded-control border border-cs-border p-3">
++    <legend className="px-1 font-semibold">{edit.replace ? "Đổi người hoặc ca · " : ""}{roleLabels[edit.role]}</legend>
++    <div className="grid gap-3 sm:grid-cols-2">
++      <Field label="Bắt đầu dự kiến (giờ gara)" required><Input type="datetime-local" value={start} onChange={event => { setStart(event.target.value); clear(); }}/></Field>
++      <Field label="Kết thúc dự kiến" required={!standardMinutes}
++        hint={standardMinutes ? "Có thể để trống để dùng " + standardMinutes + " phút chuẩn của hạng mục." : "Cần nhập giờ kết thúc vì hạng mục chưa có thời lượng."}>
++        <Input type="datetime-local" value={end} onChange={event => { setEnd(event.target.value); clear(); }}/>
++        {end && <Button size="sm" onClick={() => { setEnd(""); clear(); }}>Xóa giờ kết thúc</Button>}
++      </Field>
++    </div>
++    <Button disabled={!start.includes("T") || (!end && !standardMinutes) || (!!end && end <= start)}
++      onClick={() => { setSelected(""); setVersion(value => value + 1); setWindow({ role: edit.role, planned_start: start, planned_end: end || undefined, replace_id: edit.replace?.id }); }}>Tìm kỹ thuật viên</Button>
++    {window && <Candidates key={version} id={id} window={window} selected={selected} onSelect={setSelected}/>}
++    <Field label={edit.replace ? "Lý do thay đổi" : "Ghi chú"} required={!!edit.replace}>
++      <Textarea value={note} maxLength={500} onChange={event => setNote(event.target.value)}/>
++    </Field>
++    <div className="flex flex-wrap gap-2">
++      <Button onClick={onCancel}>Quay lại</Button>
++      <Button variant="primary" loading={busy} disabled={!window || !selected || (!!edit.replace && !note.trim())}
++        onClick={() => { if (window) void onSave({ ...window, technician_id: Number(selected), note: note.trim() || undefined }); }}>Lưu phân công</Button>
++    </div>
++  </fieldset>;
++}
++
++function Candidates({ id, window, selected, onSelect }: { id: number; window: StaffingWindow; selected: string; onSelect: (value: string) => void }) {
++  const lookup = useTechnicianQuery("staffing-candidates:" + id + ":" + JSON.stringify(window), signal => workItemStaffingApi.candidates(id, window, signal));
++  if (lookup.error) return <ErrorState compact description={lookup.error} onRetry={lookup.reload}/>;
++  if (!lookup.data) return <LoadingState compact/>;
++  const { eligible, excluded, warnings, planned_start, planned_end } = lookup.data;
++  const chosen = eligible.find(row => String(row.technician_id) === selected);
++  return <div className="space-y-2">
++    <p className="text-small text-cs-muted">{display(planned_start)} → {display(planned_end)}</p>
++    {warnings.map(warning => <p className="text-small text-warning-fg" key={warning}>{warning}</p>)}
++    {eligible.length ? <Field label="Kỹ thuật viên đủ điều kiện">
++      <Select value={selected} onChange={event => onSelect(event.target.value)}>
++        <option value="">Chọn kỹ thuật viên</option>
++        {eligible.map(row => <option key={row.technician_id} value={row.technician_id}>{row.name ?? "KTV #" + row.technician_id} · {row.score}/100</option>)}
++      </Select>
++    </Field> : <EmptyState compact title="Không có KTV đủ điều kiện"/>}
++    {chosen && <div className="space-y-1 rounded-control bg-cs-surface-2 p-3 text-small">
++      <p>Tay nghề {chosen.components.skill}/45 · Tải việc {chosen.components.workload}/35 · Kinh nghiệm {chosen.components.experience}/20</p>
++      <p>Đã giữ {chosen.workload_minutes} phút · Ca {chosen.shift.start}–{chosen.shift.end}</p>
++      {chosen.reasons.map(reason => <p key={reason}>{reason}</p>)}
++    </div>}
++    {excluded.length > 0 && <details className="text-small">
++      <summary className="cursor-pointer">Không đủ điều kiện ({excluded.length})</summary>
++      <ul className="mt-2 space-y-2">{excluded.map(row => <li key={row.technician_id}><b>{row.name ?? "KTV #" + row.technician_id}</b> · {row.reasons.join(" ")}</li>)}</ul>
++    </details>}
++  </div>;
++}
++
++function History({ id }: { id: number }) {
++  const [page, setPage] = useState(1);
++  const history = useTechnicianQuery("staffing-history:" + id + ":" + page, signal => workItemStaffingApi.history(id, page, signal));
++  if (history.error) return <ErrorState compact description={history.error} onRetry={history.reload}/>;
++  if (!history.data) return <LoadingState compact/>;
++  if (!history.data.data.length) return <EmptyState compact title="Chưa có sự kiện phân công"/>;
++  const data = history.data;
++  return <>
++    <ol className="space-y-2">{data.data.map(event => <li key={event.id} className="rounded-control border border-cs-border p-3 text-small">
++      <b>{eventLabels[event.event_type] ?? event.event_type}</b> · {event.technician_name ?? "Chưa ghi nhận"}
++      {event.new_values?.role && <span> · {roleLabels[event.new_values.role]}</span>}
++      <p className="text-cs-muted">{display(event.occurred_at)}{event.actor_id ? " · Tài khoản #" + event.actor_id : ""}</p>
++      {event.new_values?.started_at && <p className="text-cs-muted">
++        Thực tế · {display(event.new_values.started_at)}
++        {event.new_values.ended_at && " → " + display(event.new_values.ended_at) + " · "
++          + Math.max(0, Math.floor((Date.parse(event.new_values.ended_at) - Date.parse(event.new_values.started_at)) / 60000)) + " phút"}
++      </p>}
++      {!event.new_values?.started_at && ["CANCELLED", "REPLACED", "RELEASED"].includes(event.event_type) && <p className="text-cs-muted">Chưa ghi nhận tham gia</p>}
++      {event.reason && <p>{event.reason}</p>}
++    </li>)}</ol>
++    <Pagination page={data.current_page} totalPages={data.last_page} totalItems={data.total} pageSize={data.per_page} onChange={setPage}/>
++  </>;
++}
+diff --git a/frontend/src/services/adminApi.ts b/frontend/src/services/adminApi.ts
+index 7c2fd19..ecbb459 100644
+--- a/frontend/src/services/adminApi.ts
++++ b/frontend/src/services/adminApi.ts
+@@ -68,7 +68,7 @@ export type AdminOrder = {
+   advisor: string | null; technician: string | null; received_at: string | null; estimated_ready_at: string | null; estimate: number;
+ };
+ export type AdminOrderDetail = AdminOrder & {
+-  items: Array<{ name: string | null; status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED"; service_status?: string | null; technician: string | null; price: number }>;
++  items: Array<{ id: number; standard_minutes: number | null; name: string | null; status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED"; service_status?: string | null; technician: string | null; price: number }>;
+   quotation_items: Array<{ type: "SERVICE" | "PART"; service_status?: string | null; name: string; quantity: number; amount: number; approved: boolean }>;
+   timeline: Array<{ at: string | null; status: string; by: string; note: string | null }>;
+   /** ADV-01: phụ tùng cố vấn báo thiếu cho phiếu. */
+diff --git a/frontend/src/services/workItemStaffingApi.ts b/frontend/src/services/workItemStaffingApi.ts
+new file mode 100644
+index 0000000..75ee156
+--- /dev/null
++++ b/frontend/src/services/workItemStaffingApi.ts
+@@ -0,0 +1,45 @@
++import { fetchApi } from "./api";
++import { query } from "./adminApi";
++
++export type StaffingRole = "LEAD" | "ASSISTANT";
++export type StaffingStatus = "ASSIGNED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | "REPLACED" | "RELEASED";
++export type StaffAssignment = {
++  id: number; technician_id: number; technician_name: string | null; role: StaffingRole; status: StaffingStatus;
++  planned_start: string; planned_end: string; assigned_at: string; started_at: string | null; ended_at: string | null;
++  note?: string | null; overrun?: boolean; next_planned_start?: string | null;
++};
++export type StaffingWindow = { role: StaffingRole; planned_start: string; planned_end?: string; replace_id?: number };
++type Candidate = {
++  technician_id: number; name: string | null; level: string | null; experience_years: number | null;
++  workload_minutes: number; shift: { start: string | null; end: string | null }; reasons: string[];
++};
++export type RankedCandidate = Candidate & { score: number; components: { skill: number; workload: number; experience: number } };
++type CandidateList = {
++  planned_start: string; planned_end: string; warnings: string[]; eligible: RankedCandidate[]; excluded: Candidate[];
++};
++type StaffingList = {
++  data: StaffAssignment[]; legacy_technician: string | null; status: string; can_assign: boolean; standard_minutes: number | null;
++};
++type StaffingEvent = {
++  id: number; actor_id: number | null; event_type: string; occurred_at: string; technician_name: string | null; reason: string | null;
++  old_values: Partial<StaffAssignment> | null; new_values: Partial<StaffAssignment> | null;
++};
++const base = (id: number) => "/work-items/" + id + "/staff-assignments";
++
++function mutation<T>(path: string, method: string, values: object, key: string) {
++  return fetchApi<T>(path, { method, body: JSON.stringify(values), headers: { "Idempotency-Key": key } });
++}
++
++export const workItemStaffingApi = {
++  index: (id: number, signal: AbortSignal) => fetchApi<StaffingList>(base(id), { signal }),
++  candidates: (id: number, window: StaffingWindow, signal: AbortSignal) =>
++    fetchApi<CandidateList>(base(id) + "/candidates" + query(window), { signal }),
++  history: (id: number, page: number, signal: AbortSignal) =>
++    fetchApi<{ data: StaffingEvent[]; current_page: number; last_page: number; total: number; per_page: number }>(base(id) + "/history" + query({ page }), { signal }),
++  save: (id: number, input: StaffingWindow & { technician_id: number; note?: string }, key: string) =>
++    mutation<{ data: StaffAssignment }>(base(id), "POST", input, key),
++  cancel: (id: number, assignment: number, reason: string, key: string) =>
++    mutation<{ data: StaffAssignment }>(base(id) + "/" + assignment, "DELETE", { reason }, key),
++  participate: (id: number, assignment: number, action: "start" | "finish", key: string) =>
++    mutation<{ data: StaffAssignment }>(base(id) + "/" + assignment + "/participation", "PATCH", { action }, key),
++};
+diff --git a/frontend/src/services/workflowService.ts b/frontend/src/services/workflowService.ts
+index 2f2f472..a8b0435 100644
+--- a/frontend/src/services/workflowService.ts
++++ b/frontend/src/services/workflowService.ts
+@@ -117,7 +117,7 @@ export async function listQuotations(params: QuotationListParams, signal?: Abort
+ export type WorkflowWorkItem = {
+   id: number; description?: string | null; status: string; service?: { name?: string; status?: string } | null;
+   technician?: { employee?: { full_name?: string } | null } | null;
+-  started_at?: string | null; completed_at?: string | null; standard_minutes?: number | null;
++  started_at?: string | null; completed_at?: string | null; standard_minutes?: number | null; active_lead_id?: number | null;
+ };
+ export type WorkflowUsedPart = { id: number; part_id: number; quantity: number; unit_price: Money; part?: { name?: string; unit?: string } | null };
+ export type CounterMethod = "DIRECT" | "TRANSFER" | "CARD" | "EWALLET";
+@@ -660,8 +660,8 @@ export const workflowApi = {
+   addRecommendation: (id: number, payload: RecommendationInput) =>
+     fetchApi(`/repair-orders/${id}/inspections/recommendations`, { method: "POST", body: JSON.stringify(payload) }),
+   completeInspection: (id: number) => fetchApi<WorkflowInspection>(`/repair-orders/${id}/inspections/complete`, { method: "POST" }),
+-  updateWorkItem: (workItemId: number, status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED") =>
+-    fetchApi(`/work-items/${workItemId}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
++  updateWorkItem: (workItemId: number, status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED", lead_assignment_id?: number | null) =>
++    fetchApi(`/work-items/${workItemId}/status`, { method: "PATCH", body: JSON.stringify({ status, lead_assignment_id }) }),
+   recordUsedPart: (id: number, payload: { part_id: number; quantity: number; work_item_id?: number }) =>
+     fetchApi<WorkflowUsedPart>(`/repair-orders/${id}/used-parts`, { method: "POST", body: JSON.stringify(payload) }),
+   createInvoice: (id: number) => fetchApi<WorkflowInvoice>(`/repair-orders/${id}/invoice`, { method: "POST" }),

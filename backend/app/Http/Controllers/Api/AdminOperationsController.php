@@ -124,6 +124,8 @@ class AdminOperationsController extends Controller
 
         return response()->json(['data' => $this->orderRow($repairOrder) + [
             'items' => $repairOrder->workItems->map(fn (WorkItem $w) => [
+                'id' => $w->id,
+                'standard_minutes' => $w->standard_minutes,
                 'name' => $w->description ?: $w->service?->name,
                 'status' => $w->status,
                 'service_status' => $w->service?->status,

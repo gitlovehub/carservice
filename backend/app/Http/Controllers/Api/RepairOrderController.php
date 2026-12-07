@@ -61,9 +61,7 @@ class RepairOrderController extends Controller
             if (! $employeeId) {
                 $base->whereRaw('0 = 1');
             } else {
-                $base->whereHas('assignments.technician', function ($q) use ($employeeId): void {
-                    $q->where('employee_id', $employeeId);
-                });
+                $base->whereHas('assignments.technician', fn ($technician) => $technician->where('employee_id', $employeeId));
             }
         }
         if ($request->boolean('mine')) {
@@ -179,8 +177,11 @@ class RepairOrderController extends Controller
     public function show(Request $request, RepairOrder $repairOrder): JsonResponse
     {
         $this->authorize('view', $repairOrder);
+        $employeeId = $request->user()->role === Account::ROLE_TECHNICIAN ? ($request->user()->employee?->id ?? 0) : null;
 
         $repairOrder->load([
+            'workItems' => fn ($items) => $items->when($employeeId !== null, fn ($items) => $items->forTechnician($employeeId))
+                ->withMax(['staffAssignments as active_lead_id' => fn ($rows) => $rows->active()->where('role', 'LEAD')], 'id'),
             'customer', 'vehicle', 'advisor', 'statusHistory.changedByAccount',
             // Hãng / dòng / phiên bản để hiện logo + tên xe ở đầu chi tiết phiếu; xe đặt lịch khi khách mang xe khác.
             'vehicle.model:id,brand_id,name', 'vehicle.model.brand:id,name', 'vehicle.trim:id,name',
@@ -190,7 +191,7 @@ class RepairOrderController extends Controller
             // Ai thu từng khoản tại quầy (trang Thanh toán → Lịch sử thanh toán).
             'invoice.payments.collector:id,email', 'invoice.payments.collector.employee:id,account_id,full_name',
             'assignments.technician.employee', 'inspections.items', 'inspections.recordedBy', 'inspections.recommendations.service', 'inspections.recommendations.part', 'inspections.recommendations.addedBy.employee:id,account_id,full_name',
-            'quotations.items.service:id,status', 'workItems.technician', 'workItems.service', 'usedParts.part', 'invoice.items', 'invoice.payments',
+            'quotations.items.service:id,status', 'workItems.technician.employee:id,full_name', 'workItems.service', 'usedParts.part', 'invoice.items', 'invoice.payments',
             // Biên bản giao nhận xe (P2) + xác nhận của khách.
             'handovers.checklistItems', 'handovers.confirmations', 'handovers.latestException', 'pickupAuthorizations', 'partRequests.part',
             // P3: lịch sử từng lần khách duyệt / từ chối, kèm phương thức xác nhận.

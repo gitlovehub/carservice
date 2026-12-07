@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { WorkItemStaffingButton } from "../shared/WorkItemStaffing";
+import { Link, useSearchParams } from "react-router-dom";
 import { DataTable, Drawer, ErrorState, LoadingState, Pagination, SearchInput, type Column, NEWEST_FIRST, useTableSort } from "../../components/ui";
 import { ServiceStoppedTag, StatusBadge } from "../../components/ui/Badge";
 import { Icon } from "../../components/ui/Icon";
@@ -18,13 +19,23 @@ const groupLabels: Record<OrderGroup, string> = {
 };
 const workItemLabel = { PENDING: "Chờ làm", IN_PROGRESS: "Đang làm", COMPLETED: "Hoàn thành", CANCELLED: "Đã huỷ" } as const;
 
-/** Phiếu sửa chữa (Admin xem toàn xưởng) — dữ liệu thật từ /api/admin/repair-orders. Thao tác nghiệp vụ vẫn do Cố vấn thực hiện. */
+/** Admin tra cứu phiếu toàn xưởng và quản lý phân công cấp hạng mục. */
 export default function RepairOrders() {
   const [group, setGroup] = useState<Group>("all");
   const [search, setSearch] = useState("");
   const [tech, setTech] = useState("all");
   const [page, setPage] = useState(1);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [routeParams, setRouteParams] = useSearchParams();
+  const orderId = Number(routeParams.get("order"));
+  const selectedId = Number.isSafeInteger(orderId) && orderId > 0 ? orderId : null;
+  function setSelectedId(id: number | null) {
+    setRouteParams(current => {
+      const next = new URLSearchParams(current);
+      if (id === null) next.delete("order");
+      else next.set("order", String(id));
+      return next;
+    });
+  }
   const term = useDebounced(search.trim());
 
   const tableSort = useTableSort(NEWEST_FIRST, () => setPage(1));
@@ -85,11 +96,12 @@ export default function RepairOrders() {
         {selected.items.length === 0
           ? <p className="text-small text-cs-muted">{selected.quotation_items.length ? "Báo giá chưa được duyệt, chưa tạo công việc." : "Chưa có báo giá."}</p>
           : <ul className="flex flex-col gap-2 text-small">
-            {selected.items.map((item, i) => <li key={`${item.name}-${i}`} className="flex items-center gap-3">
+            {selected.items.map(item => <li key={item.id} className="flex flex-wrap items-center gap-3">
               <Icon name={item.status === "COMPLETED" ? "check" : item.status === "IN_PROGRESS" ? "refresh" : "clock"} size={16}
                 className={item.status === "COMPLETED" ? "text-success" : item.status === "IN_PROGRESS" ? "text-cs-accent-text" : "text-cs-muted"}/>
               <span className="min-w-0 flex-1 text-cs-text">{item.name}<ServiceStoppedTag status={item.service_status} className="ml-2"/><span className="block text-caption text-cs-muted">{workItemLabel[item.status]}{item.technician ? ` · ${item.technician}` : ""}</span></span>
               {item.price > 0 && <span className="tabular-nums text-cs-text-2">{vnd(item.price)}</span>}
+              <WorkItemStaffingButton id={item.id} status={item.status} onChanged={() => { detail.reload(); list.reload(); }}/>
             </li>)}
           </ul>}
       </PaneSection>
@@ -146,7 +158,7 @@ export default function RepairOrders() {
         <DataTable sort={tableSort.sort} onSort={tableSort.toggle} caption="Danh sách phiếu sửa chữa" columns={columns} rows={rows} rowKey={o => o.id}
           loading={list.loading} error={list.error || undefined} onRetry={list.reload}
           onRowClick={o => setSelectedId(o.id)} rowClassName={o => o.id === selectedId ? "bg-cs-soft/60" : ""}          footer={result && <Pagination page={result.meta.current_page} totalPages={result.meta.last_page} totalItems={result.meta.total} pageSize={result.meta.per_page} disabled={list.loading} onChange={setPage}/>}/>
-        <p className="mt-3 flex items-center gap-2 text-caption text-cs-muted"><Icon name="info" size={14}/>Tiếp nhận, báo giá, phân công kỹ thuật viên do Cố vấn dịch vụ thực hiện; Admin theo dõi tại đây.</p>
+        <p className="mt-3 flex items-center gap-2 text-caption text-cs-muted"><Icon name="info" size={14}/>Cố vấn xử lý tiếp nhận và báo giá. Admin có thể quản lý phân công trong chi tiết hạng mục.</p>
     </>
     <Drawer open={selectedId !== null} onClose={() => setSelectedId(null)} title="Chi tiết phiếu sửa chữa" width="lg">{pane}</Drawer>
   </AdminPage>;

@@ -4,12 +4,15 @@ use App\Http\Controllers\Api\AdminAdvisorActivityController;
 use App\Http\Controllers\Api\AdminHolidayController;
 use App\Http\Controllers\Api\AdminInsightsController;
 use App\Http\Controllers\Api\AdminInventoryController;
+use App\Http\Controllers\Api\AdminMaintenanceHistoryController;
 use App\Http\Controllers\Api\AdminMaintenancePackageController;
 use App\Http\Controllers\Api\AdminOperationsController;
 use App\Http\Controllers\Api\AdminPeopleController;
 use App\Http\Controllers\Api\AdminServiceCategoryController;
 use App\Http\Controllers\Api\AdminServiceController;
+use App\Http\Controllers\Api\AdminTechnicianSpecialtyController;
 use App\Http\Controllers\Api\AdminVehicleCatalogController;
+use App\Http\Controllers\Api\AdminWorkforceHistoryController;
 use App\Http\Controllers\Api\AdvisorAppointmentController;
 use App\Http\Controllers\Api\AdvisorDashboardController;
 use App\Http\Controllers\Api\AdvisorReviewController;
@@ -48,6 +51,7 @@ use App\Http\Controllers\Api\VehicleCatalogController;
 use App\Http\Controllers\Api\VehicleController;
 use App\Http\Controllers\Api\VnpayController;
 use App\Http\Controllers\Api\WorkingHoursController;
+use App\Http\Controllers\Api\WorkItemAssignmentController;
 use App\Http\Controllers\Api\WorkItemController;
 use App\Models\Account;
 use App\Support\LiveStamp;
@@ -343,6 +347,18 @@ Route::middleware('auth:sanctum')->group(function (): void {
         // Xóa hẳn: chỉ cho dịch vụ đã ngừng và chưa từng được dùng.
         Route::delete('admin/services/{service}/permanent', [AdminServiceController::class, 'destroyPermanently'])->whereNumber('service');
         // P5: bước chuẩn + phút chuẩn của dịch vụ.
+        Route::controller(AdminTechnicianSpecialtyController::class)->prefix('admin')->group(function (): void {
+            Route::get('specialties', 'index');
+            Route::post('specialties', 'store');
+            Route::patch('specialties/{specialty}', 'update')->whereNumber('specialty');
+            Route::get('staff/{employee}/technician-profile', 'profile')->whereNumber('employee');
+            Route::put('staff/{employee}/technician-profile', 'updateProfile')->whereNumber('employee');
+            Route::get('staff/{employee}/schedule', 'schedule')->whereNumber('employee');
+            Route::put('staff/{employee}/schedule', 'updateSchedule')->whereNumber('employee');
+            Route::get('services/{service}/specialty-requirements', 'requirements')->whereNumber('service');
+            Route::put('services/{service}/specialty-requirements', 'updateRequirements')->whereNumber('service');
+        });
+
         Route::get('admin/services/{service}/steps', [AdminServiceController::class, 'steps']);
         Route::put('admin/services/{service}/steps', [AdminServiceController::class, 'syncSteps']);
 
@@ -378,6 +394,22 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('admin/reports', [AdminInsightsController::class, 'reports']);
 
         // Vận hành toàn xưởng: phiếu, hoá đơn, thanh toán, đánh giá, nhật ký.
+        Route::prefix('admin/workforce-history')->controller(AdminWorkforceHistoryController::class)->group(function (): void {
+            Route::get('vehicles', 'vehicles');
+            Route::get('vehicles/{vehicle}', 'vehicle')->whereNumber('vehicle');
+            Route::get('technicians', 'technicians');
+            Route::get('technicians/{technician}', 'technician')->whereNumber('technician');
+            Route::get('summary', 'summary');
+            Route::get('options', 'options');
+            Route::get('assignments/{assignment}/events', 'events')->whereNumber('assignment');
+        });
+
+        Route::controller(AdminMaintenanceHistoryController::class)->prefix('admin/maintenance-history')->group(function (): void {
+            Route::get('/', 'index');
+            Route::get('{vehicle}', 'show')->whereNumber('vehicle');
+            Route::get('{vehicle}/orders/{repairOrder}', 'order')->whereNumber(['vehicle', 'repairOrder']);
+        });
+
         Route::controller(AdminOperationsController::class)->prefix('admin')->group(function (): void {
             Route::get('repair-orders', 'repairOrders');
             Route::get('repair-orders/{repairOrder}', 'repairOrder')->whereNumber('repairOrder');
@@ -461,6 +493,22 @@ Route::middleware('auth:sanctum')->group(function (): void {
     |--------------------------------------------------------------------------
     */
 
+    Route::prefix('work-items/{workItem}/staff-assignments')->whereNumber('workItem')->controller(WorkItemAssignmentController::class)->group(function (): void {
+        Route::middleware('role:'.Account::ROLE_ADMIN.','.Account::ROLE_ADVISOR)->group(function (): void {
+            Route::get('candidates', 'candidates');
+            Route::get('history', 'history');
+            Route::post('/', 'store')->middleware('idempotency:atomic');
+            Route::delete('{assignment}', 'destroy')->whereNumber('assignment')->middleware('idempotency:atomic');
+        });
+        Route::middleware('role:'.Account::ROLE_ADMIN.','.Account::ROLE_ADVISOR.','.Account::ROLE_TECHNICIAN)->group(function (): void {
+            Route::get('/', 'index');
+            Route::patch('{assignment}/participation', 'participation')->whereNumber('assignment')->middleware('idempotency:atomic');
+        });
+    });
+
+    Route::patch('work-items/{workItem}/status', [WorkItemController::class, 'updateStatus'])
+        ->middleware('role:'.Account::ROLE_ADMIN.','.Account::ROLE_ADVISOR.','.Account::ROLE_TECHNICIAN);
+
     Route::middleware('role:'.Account::ROLE_ADVISOR.','.Account::ROLE_TECHNICIAN)->group(function (): void {
 
         Route::controller(RepairOrderController::class)->group(function (): void {
@@ -470,7 +518,6 @@ Route::middleware('auth:sanctum')->group(function (): void {
 
         Route::controller(WorkItemController::class)->group(function (): void {
             Route::get('repair-orders/{repairOrder}/work-items', 'index');
-            Route::patch('work-items/{workItem}/status', 'updateStatus');
             Route::post('repair-orders/{repairOrder}/used-parts', 'storeUsedPart');
         });
 

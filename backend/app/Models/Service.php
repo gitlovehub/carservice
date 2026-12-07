@@ -113,6 +113,11 @@ class Service extends Model
         return $this->hasMany(InspectionRecommendation::class);
     }
 
+    public function specialtyRequirements(): BelongsToMany
+    {
+        return $this->belongsToMany(Specialty::class)->withPivot('minimum_level');
+    }
+
     public function steps(): HasMany
     {
         return $this->hasMany(ServiceStep::class)->orderBy('step_order');
