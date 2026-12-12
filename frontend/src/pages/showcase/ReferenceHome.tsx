@@ -51,23 +51,6 @@ const heroSlides = [
  { image:'/showcase/hero-white-sedan.webp',title:<>Yên tâm từ lúc<br/>giao xe đến<br/><em>khi nhận xe</em></>,subtitle:'Theo dõi tiến độ, báo giá và xác nhận rõ ràng trên từng phiếu sửa chữa.',button:'Đặt lịch ngay',to:'/booking' },
  { image:'/showcase/hero-premium-suv.webp',title:<>Mỗi chiếc xe<br/>đều được<br/><em>chăm sóc kỹ</em></>,subtitle:'Đặt lịch nhanh chóng và quản lý toàn bộ lịch sử bảo dưỡng của bạn.',button:'Xem xe của tôi',to:'/customer/cars' },
 ];
-// Nội dung mẫu — thay bằng dữ liệu từ module Khuyến mãi (PROMO-01) khi có API.
-const promoSlides = [
- { tag:'ƯU ĐÃI THÁNG NÀY',title:<>Giảm <i>20%</i> phí<br/>thay dầu &amp; lọc dầu</>,desc:'Áp dụng cho mọi dòng xe khi đặt lịch trực tuyến.',button:'Nhận ưu đãi',to:'/booking',image:'/showcase/promo-oil-change.webp' },
- { tag:'MIỄN PHÍ KIỂM TRA',title:<>Kiểm tra <i>phanh &amp; lốp</i><br/>hoàn toàn miễn phí</>,desc:'Kèm báo giá chi tiết trước khi thực hiện bất kỳ hạng mục nào.',button:'Đặt lịch ngay',to:'/booking',image:'/showcase/promo-brake-tire.webp' },
- { tag:'KHÁCH HÀNG MỚI',title:<>Tặng <i>100.000₫</i> cho<br/>lần bảo dưỡng đầu tiên</>,desc:'Đăng ký tài khoản CarService để nhận ưu đãi.',button:'Xem dịch vụ',to:'/services',image:'/showcase/promo-new-customer.webp' },
-];
-function PromoSlider(){
- const [i,setI]=useState(0);const n=promoSlides.length;const s=promoSlides[i];
- // Tự chuyển slide mỗi 3 giây; bấm chấm/mũi tên sẽ đếm lại từ đầu.
- useEffect(()=>{if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;const t=window.setTimeout(()=>setI(x=>(x+1)%n),3000);return()=>window.clearTimeout(t);},[i,n]);
- return <section className="v3ref-promo v3ref-promo-slider" aria-roledescription="carousel" aria-label="Chương trình khuyến mãi">
-   <div className="v3ref-promo-copy" key={i} aria-live="polite"><span>{s.tag}</span><h2>{s.title}</h2><p>{s.desc}</p><Link to={s.to}>{s.button} →</Link></div>
-   <img key={s.image} src={s.image} alt="" aria-hidden="true"/>
-   <button className="v3ref-promo-prev" onClick={()=>setI(x=>(x+n-1)%n)} aria-label="Ưu đãi trước">‹</button><button className="v3ref-promo-next" onClick={()=>setI(x=>(x+1)%n)} aria-label="Ưu đãi sau">›</button>
-   <div className="v3ref-promo-dots">{promoSlides.map((_,k)=><button key={k} onClick={()=>setI(k)} className={k===i?'active':''} aria-label={`Xem ưu đãi ${k+1}`} aria-current={k===i}/>)}</div>
- </section>;
-}
 // Thương hiệu chạy marquee. Logo SVG lưu trong public/brands/ (nguồn: Wikimedia Commons; Shell: Simple Icons).
 // `showName`: logo chỉ là biểu tượng, không có chữ → hiện thêm tên. Không có `logo` → chỉ hiện tên.
 const brands: { name:string; logo?:string; showName?:boolean }[] = [
@@ -173,7 +156,6 @@ export default function ReferenceHome(){
    <div className="v3ref-container">
      <section className="v3ref-home-block"><div className="v3ref-section-head"><h2>Dịch vụ của chúng tôi</h2><Link to="/services">Xem tất cả dịch vụ →</Link></div><FeaturedServices/></section>
      <MaintenancePackages/>
-     <PromoSlider/>
      <SymptomChecker/>
      <ProcessSteps/>
      <TrustBanner/>

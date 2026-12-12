@@ -69,6 +69,11 @@ class Account extends Authenticatable
         return $this->hasOne(Customer::class);
     }
 
+    public function passwordResetLimit(): HasOne
+    {
+        return $this->hasOne(PasswordResetLimit::class, 'account_id');
+    }
+
     public function isActive(): bool
     {
         return $this->status === self::STATUS_ACTIVE;
