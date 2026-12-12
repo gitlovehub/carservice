@@ -4,8 +4,12 @@ namespace App\Support;
 
 use App\Events\LiveChanged;
 use App\Models\Account;
+use App\Models\ConfirmationOtp;
 use App\Models\Customer;
+use App\Models\EmailVerificationOtp;
 use App\Models\Notification;
+use App\Models\PasswordResetLimit;
+use App\Models\PasswordResetOtp;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -25,9 +29,10 @@ class LiveStamp
 
     /** Model không phản ánh dữ liệu người dùng nhìn thấy (mã OTP…). Token Sanctum không thuộc App\Models nên tự bị bỏ qua. */
     private const IGNORED = [
-        \App\Models\ConfirmationOtp::class,
-        \App\Models\EmailVerificationOtp::class,
-        \App\Models\PasswordResetOtp::class,
+        ConfirmationOtp::class,
+        EmailVerificationOtp::class,
+        PasswordResetLimit::class,
+        PasswordResetOtp::class,
     ];
 
     /** Danh sách tài khoản khách bị ảnh hưởng trong request này (nằm trong container: mỗi app / mỗi test riêng). */
