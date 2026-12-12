@@ -7,6 +7,7 @@ use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\RepairOrder;
 use App\Models\Vehicle;
+use App\Support\CustomerPhone;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -109,7 +110,7 @@ class CustomerController extends Controller
                 'required',
                 'string',
                 'max:20',
-                Rule::unique('customers', 'phone'),
+                CustomerPhone::unique(),
             ],
 
             'email' => [
@@ -120,7 +121,7 @@ class CustomerController extends Controller
             ],
 
             'address' => ['nullable', 'string', 'max:255'],
-        ]);
+        ], ['phone.unique' => CustomerPhone::TAKEN_MESSAGE]);
 
         $customer = Customer::create($validated);
 
@@ -207,7 +208,7 @@ class CustomerController extends Controller
                 'required',
                 'string',
                 'max:20',
-                Rule::unique('customers', 'phone')->ignore($customer->id),
+                ...CustomerPhone::uniqueWhenChanged($customer, $request->input('phone')),
             ],
 
             'email' => [
@@ -224,7 +225,7 @@ class CustomerController extends Controller
                 'string',
                 'max:255',
             ],
-        ]);
+        ], ['phone.unique' => CustomerPhone::TAKEN_MESSAGE]);
 
         // Email nhận mã xác nhận không đổi qua form thường: email đã xác minh phải đi qua luồng xác minh, chỉ admin được đổi.
         if (array_key_exists('email', $validated) && mb_strtolower((string) $validated['email']) !== mb_strtolower((string) $customer->email)) {
@@ -260,6 +261,17 @@ class CustomerController extends Controller
                 'success' => false,
                 'message' => 'Không tìm thấy khách hàng.',
             ], 404);
+        }
+
+        // Chỉ xoá hồ sơ trống (tạo nhầm): còn tài khoản web, xe, lịch hẹn hay phiếu sửa chữa thì giữ để không mất lịch sử.
+        if ($customer->account_id !== null
+            || $customer->vehicles()->withTrashed()->exists()
+            || $customer->appointments()->exists()
+            || $customer->repairOrders()->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Không thể xóa khách hàng đã có tài khoản, xe, lịch hẹn hoặc phiếu sửa chữa. Hãy khóa tài khoản nếu cần ngừng phục vụ.',
+            ], 422);
         }
 
         $customer->delete();
@@ -330,7 +342,7 @@ class CustomerController extends Controller
                 'required',
                 'string',
                 'max:20',
-                Rule::unique('customers', 'phone')->ignore($customer->id),
+                ...CustomerPhone::uniqueWhenChanged($customer, $request->input('phone')),
             ],
 
             'email' => [
@@ -347,7 +359,7 @@ class CustomerController extends Controller
                 'string',
                 'max:255',
             ],
-        ]);
+        ], ['phone.unique' => CustomerPhone::TAKEN_MESSAGE]);
 
         // Email là email đăng nhập: chỉ đổi qua "Bảo mật & Đăng nhập" (mật khẩu + nút xác thực gửi tới email mới).
         if (array_key_exists('email', $validated) && mb_strtolower((string) $validated['email']) !== mb_strtolower((string) $customer->email)) {
