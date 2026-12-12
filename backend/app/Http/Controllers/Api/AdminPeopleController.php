@@ -264,7 +264,7 @@ class AdminPeopleController extends Controller
     public function storeStaff(Request $request): JsonResponse
     {
         $data = $this->validateStaff($request);
-        $employee = $this->createStaffAccount($data, $data['role']);
+        $employee = $this->createStaffAccount($data, $data['role'], $request);
 
         return response()->json(['message' => 'Đã thêm nhân viên.', 'data' => $this->staffRow($employee)], 201);
     }
@@ -331,7 +331,7 @@ class AdminPeopleController extends Controller
      *
      * @param  array<string, mixed>  $data
      */
-    private function createStaffAccount(array $data, string $role): Employee
+    private function createStaffAccount(array $data, string $role, Request $request): Employee
     {
         $employee = DB::transaction(function () use ($data, $role) {
             $account = Account::query()->create([
@@ -352,7 +352,10 @@ class AdminPeopleController extends Controller
         });
 
         if ($data['send_invite'] ?? true) {
-            $this->passwordReset->sendOtp($employee->account);
+            $audit = $this->auditPasswordResetOtpRequest($request, $employee->account, 'account.password_reset_otp_sent');
+            $result = $this->passwordReset->sendOtp($employee->account, true);
+            $audit->new_values = ['result' => $result];
+            $audit->save();
         }
 
         return $employee->fresh(['account', 'technicianProfile.specialties']);
@@ -427,7 +430,7 @@ class AdminPeopleController extends Controller
             'send_invite' => ['sometimes', 'boolean'],
         ], ['email.unique' => 'Email đã được dùng cho tài khoản khác.', 'phone.regex' => 'Số điện thoại không hợp lệ.']);
 
-        $employee = $this->createStaffAccount($data, $data['role']);
+        $employee = $this->createStaffAccount($data, $data['role'], $request);
         $account = Account::query()->with(['employee', 'customer'])->findOrFail($employee->account_id);
 
         return response()->json([
@@ -453,13 +456,37 @@ class AdminPeopleController extends Controller
     }
 
     /** POST /api/admin/accounts/{account}/reset-password — gửi email OTP đặt lại mật khẩu. */
-    public function resetPassword(Account $account): JsonResponse
+    public function resetPassword(Request $request, Account $account): JsonResponse
     {
-        $sent = $this->passwordReset->sendOtp($account);
+        $audit = $this->auditPasswordResetOtpRequest($request, $account, 'account.password_reset_otp_resent');
+        $result = $this->passwordReset->sendOtp($account, true);
+        $audit->new_values = ['result' => $result];
+        $audit->save();
 
         return response()->json([
-            'message' => $sent ? "Đã gửi email đặt lại mật khẩu tới {$account->email}." : 'Đã tạo mã đặt lại nhưng gửi email thất bại, vui lòng kiểm tra cấu hình mail.',
-        ], $sent ? 200 : 502);
+            'message' => match ($result) {
+                PasswordResetService::SEND_LOCKED => 'Tài khoản đang bị khóa đặt lại mật khẩu. Vui lòng thử lại sau.',
+                PasswordResetService::SEND_FAILED => 'Không thể tiếp nhận yêu cầu gửi email đặt lại mật khẩu. Vui lòng thử lại sau.',
+                default => 'Đã tiếp nhận yêu cầu gửi email đặt lại mật khẩu.',
+            },
+        ], match ($result) {
+            PasswordResetService::SEND_LOCKED => 423,
+            PasswordResetService::SEND_FAILED => 502,
+            default => 200,
+        });
+    }
+
+    private function auditPasswordResetOtpRequest(Request $request, Account $account, string $action): AuditLog
+    {
+        return AuditLog::query()->create([
+            'account_id' => $request->user()->id,
+            'action' => $action,
+            'auditable_type' => Account::class,
+            'auditable_id' => $account->id,
+            'new_values' => ['result' => 'requested'],
+            'ip_address' => $request->ip(),
+            'user_agent' => substr((string) $request->userAgent(), 0, 1000),
+        ]);
     }
 
     /** @return array<string, mixed> */
