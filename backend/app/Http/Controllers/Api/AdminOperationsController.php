@@ -65,6 +65,8 @@ class AdminOperationsController extends Controller
         'PICKUP_AUTHORIZATION_CREATED' => ['CREATE', 'Khách uỷ quyền nhận xe'],
         'VNPAY_OVERPAID' => ['STATUS', 'Thanh toán VNPAY vượt số tiền còn lại'],
         'customer.email_sent' => ['UPDATE', 'Gửi email cho khách hàng'],
+        'account.password_reset_otp_sent' => ['CREATE', 'Gửi OTP đặt mật khẩu ban đầu'],
+        'account.password_reset_otp_resent' => ['UPDATE', 'Gửi lại OTP đặt lại mật khẩu'],
     ];
 
     /* ----------------------------------------------------- Phiếu sửa chữa */
