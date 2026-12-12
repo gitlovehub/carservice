@@ -8,7 +8,6 @@ use App\Http\Requests\RegisterRequest;
 use App\Models\Account;
 use App\Models\Customer;
 use App\Models\Employee;
-use App\Models\PasswordResetOtp;
 use App\Services\AccountEmailService;
 use App\Services\PasswordResetService;
 use App\Support\CustomerPhone;
@@ -26,8 +25,12 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
+<<<<<<< HEAD
     /** Data URL của ảnh 5MB sau base64 (~4/3) cộng phần đầu "data:image/...;base64,". */
     private const AVATAR_MAX_DATA_URL_LENGTH = 7_000_100;
+=======
+    private const PASSWORD_RESET_RESPONSE_FLOOR_NS = 250_000_000;
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
 
     public function __construct(private readonly AccountEmailService $accountEmails) {}
 
@@ -366,6 +369,7 @@ class AuthController extends Controller
 
     public function forgotPassword(Request $request)
     {
+        $startedAt = hrtime(true);
         $request->validate([
             'email' => ['required', 'email'],
         ]);
@@ -374,14 +378,15 @@ class AuthController extends Controller
             strtolower($request->email),
         ])->first();
 
-        // Không tiết lộ email có tồn tại trong hệ thống hay không
-        if (! $account) {
-            return response()->json([
-                'message' => 'Nếu email tồn tại trong hệ thống, mã OTP sẽ được gửi đến email.',
-            ]);
+        $result = $account
+            ? app(PasswordResetService::class)->sendOtp($account)
+            : 'not_found';
+
+        if ($result !== PasswordResetService::SEND_SCHEDULED) {
+            Hash::make(bin2hex(random_bytes(16)));
         }
 
-        app(PasswordResetService::class)->sendOtp($account);
+        $this->padPasswordResetResponse($startedAt);
 
         return response()->json([
             'message' => 'Nếu email tồn tại trong hệ thống, mã OTP sẽ được gửi đến email.',
@@ -396,10 +401,14 @@ class AuthController extends Controller
             'password' => ['required', ...PasswordPolicy::rules(), 'confirmed'],
         ], PasswordPolicy::messages('password'));
 
-        $account = Account::whereRaw('LOWER(email) = ?', [
-            strtolower($request->email),
-        ])->first();
+        $startedAt = hrtime(true);
+        $result = app(PasswordResetService::class)->resetPassword(
+            (string) $request->email,
+            (string) $request->otp,
+            (string) $request->password,
+        );
 
+<<<<<<< HEAD
         if (! $account) {
             return response()->json([
                 'message' => 'Mã OTP không hợp lệ hoặc đã hết hạn.',
@@ -438,16 +447,18 @@ class AuthController extends Controller
 
         // Kiểm tra mật khẩu không được trùng cũ
         if (Hash::check($request->password, $account->password_hash)) {
+=======
+        if ($result === PasswordResetService::RESET_SAME_PASSWORD) {
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
             return response()->json([
                 'message' => 'Mật khẩu mới không được trùng với mật khẩu cũ.',
             ], 422);
         }
 
-        DB::transaction(function () use ($account, $passwordResetOtp, $request) {
-            // Đổi mật khẩu
-            $account->password_hash = Hash::make($request->password);
-            $account->save();
+        if ($result !== PasswordResetService::RESET_SUCCESS) {
+            $this->padPasswordResetResponse($startedAt);
 
+<<<<<<< HEAD
             // OTP không được sử dụng lại
             $passwordResetOtp->used_at = now();
             $passwordResetOtp->save();
@@ -456,9 +467,23 @@ class AuthController extends Controller
             $account->tokens()->delete();
         });
         app(PasswordResetService::class)->clearAttempts($account);
+=======
+            return response()->json([
+                'message' => 'Mã OTP không hợp lệ hoặc đã hết hạn.',
+            ], 422);
+        }
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
 
         return response()->json([
             'message' => 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.',
         ]);
+    }
+
+    private function padPasswordResetResponse(int $startedAt): void
+    {
+        $elapsedNanoseconds = hrtime(true) - $startedAt;
+        if ($elapsedNanoseconds < self::PASSWORD_RESET_RESPONSE_FLOOR_NS) {
+            usleep((int) ceil((self::PASSWORD_RESET_RESPONSE_FLOOR_NS - $elapsedNanoseconds) / 1_000));
+        }
     }
 }

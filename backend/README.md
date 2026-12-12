@@ -13,6 +13,16 @@ composer install
 php artisan migrate
 ```
 
+Password-reset OTP emails are delivered through Laravel's queue. With the
+default `database` queue connection, keep a worker running alongside the API:
+
+```bash
+php artisan queue:work
+```
+
+In production, run the worker under a process supervisor and do not configure
+OTP delivery to use the synchronous `sync` queue connection.
+
 Ứng dụng không tạo tài khoản đăng nhập mặc định khi chạy seeder. Hãy tạo tài
 khoản quản trị bằng một quy trình an toàn, ví dụ qua Tinker:
 
@@ -51,11 +61,20 @@ khớp với địa chỉ frontend, bao gồm giao thức và cổng nếu có.
 | --- | --- | --- | --- |
 | `POST` | `/api/register` | Đăng ký tài khoản khách hàng; giới hạn 5 lần mỗi phút | Không |
 | `POST` | `/api/login` | Đăng nhập; giới hạn 5 lần mỗi phút | Không |
+| `POST` | `/api/forgot-password` | Gửi OTP; tối đa 3 lần mỗi 15 phút cho một tài khoản | Không |
+| `POST` | `/api/reset-password` | Đổi mật khẩu; 5 OTP sai sẽ khóa OTP 15 phút | Không |
 | `GET` | `/api/me` | Lấy thông tin tài khoản đang đăng nhập | Có |
 | `POST` | `/api/logout` | Đăng xuất và thu hồi token hiện tại | Có |
 
 Chỉ tài khoản có trạng thái `ACTIVE` mới đăng nhập được. Vai trò hợp lệ gồm
 `CUSTOMER`, `ADVISOR`, `TECHNICIAN` và `ADMIN`.
+
+Các phản hồi quên/đặt lại mật khẩu không xác nhận email hoặc OTP có hợp lệ hay
+không. OTP hết hạn sau 5 phút; khi bị khóa, OTP đang chờ bị vô hiệu hóa. Admin
+có thể yêu cầu gửi lại OTP qua
+`POST /api/admin/accounts/{account}/reset-password`; endpoint yêu cầu vai trò
+`ADMIN`, giữ nguyên giới hạn hiện tại 10 yêu cầu/phút cho mỗi admin và ghi thao
+tác vào nhật ký quản trị. Admin resend không đặt lại bộ đếm hoặc thời gian khóa.
 
 ### Dùng với ứng dụng SPA
 

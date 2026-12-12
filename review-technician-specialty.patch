@@ -1,0 +1,1477 @@
+diff --git a/backend/app/Http/Controllers/Api/AdminPeopleController.php b/backend/app/Http/Controllers/Api/AdminPeopleController.php
+index 60d4f16..5339f42 100644
+--- a/backend/app/Http/Controllers/Api/AdminPeopleController.php
++++ b/backend/app/Http/Controllers/Api/AdminPeopleController.php
+@@ -222,12 +222,20 @@ public function staff(Request $request): JsonResponse
+             'search' => ['nullable', 'string', 'max:100'],
+             'role' => ['nullable', Rule::in(self::STAFF_ROLES)],
+             'status' => ['nullable', Rule::in(['ACTIVE', 'INACTIVE'])],
++            'specialty_id' => ['nullable', 'integer', 'min:1', 'exists:specialties,id'],
++            'level' => ['nullable', Rule::in(TechnicianProfile::LEVELS)],
+         ]);
+ 
+         $rows = Employee::query()
+-            ->with(['account:id,email,role,status', 'technicianProfile'])
++            ->with(['account:id,email,role,status', 'technicianProfile.specialties'])
+             ->whereHas('account', fn (Builder $a) => $a->whereIn('role', $filters['role'] ?? null ? [$filters['role']] : self::STAFF_ROLES))
+             ->when($filters['status'] ?? null, fn (Builder $q, string $s) => $q->where('status', $s))
++            ->when(isset($filters['specialty_id']) || isset($filters['level']), fn (Builder $q) => $q
++                ->whereHas('account', fn (Builder $account) => $account->where('role', Account::ROLE_TECHNICIAN)))
++            ->when($filters['specialty_id'] ?? null, fn (Builder $q, int $id) => $q
++                ->whereHas('technicianProfile.specialties', fn (Builder $specialties) => $specialties->whereKey($id)))
++            ->when($filters['level'] ?? null, fn (Builder $q, string $level) => $q
++                ->whereHas('technicianProfile', fn (Builder $profile) => $profile->where('level', $level)))
+             ->when($this->term($filters), fn (Builder $q, string $like) => $q->where(fn (Builder $q) => $q
+                 ->where('full_name', 'like', $like)->orWhere('phone', 'like', $like)
+                 ->orWhereHas('account', fn (Builder $a) => $a->where('email', 'like', $like))))
+@@ -276,17 +284,28 @@ public function updateStaff(Request $request, Employee $employee): JsonResponse
+                 $this->setAccountStatus($employee->account, $data['status'] === 'ACTIVE' ? Account::STATUS_ACTIVE : Account::STATUS_INACTIVE);
+             }
+             if ($data['role'] === Account::ROLE_TECHNICIAN) {
+-                TechnicianProfile::query()->updateOrCreate(['employee_id' => $employee->id], [
+-                    'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR',
+-                    'is_available' => ($data['status'] ?? $employee->status) === 'ACTIVE',
++                $profile = $employee->technicianProfile()->firstOrNew([], [
++                    'is_available' => $employee->status === 'ACTIVE',
+                 ]);
++                if (array_key_exists('specialty', $data)) {
++                    $profile->specialty = $data['specialty'];
++                }
++                if (isset($data['level'])) {
++                    $profile->level = $data['level'];
++                }
++                if ($employee->wasChanged('status')) {
++                    $profile->is_available = $employee->status === 'ACTIVE';
++                }
++                if (! $profile->exists || $profile->isDirty()) {
++                    $profile->save();
++                }
+             }
+         });
+         if (mb_strtolower($previousEmail) !== mb_strtolower((string) $employee->account->email)) {
+             app(AccountEmailService::class)->staffEmailChanged($employee->account, $previousEmail, $request->user());
+         }
+ 
+-        return response()->json(['message' => 'Đã cập nhật nhân viên.', 'data' => $this->staffRow($employee->fresh(['account', 'technicianProfile']))]);
++        return response()->json(['message' => 'Đã cập nhật nhân viên.', 'data' => $this->staffRow($employee->fresh(['account', 'technicianProfile.specialties']))]);
+     }
+ 
+     /** @return array<string, mixed> */
+@@ -326,7 +345,7 @@ private function createStaffAccount(array $data, string $role): Employee
+                 'account_id' => $account->id, 'full_name' => $data['name'], 'phone' => $data['phone'] ?? null, 'status' => $data['status'] ?? 'ACTIVE',
+             ]);
+             if ($role === Account::ROLE_TECHNICIAN) {
+-                TechnicianProfile::query()->create(['employee_id' => $employee->id, 'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR', 'is_available' => true]);
++                TechnicianProfile::query()->create(['employee_id' => $employee->id, 'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR', 'is_available' => $employee->status === 'ACTIVE']);
+             }
+ 
+             return $employee;
+@@ -336,7 +355,7 @@ private function createStaffAccount(array $data, string $role): Employee
+             $this->passwordReset->sendOtp($employee->account);
+         }
+ 
+-        return $employee->fresh(['account', 'technicianProfile']);
++        return $employee->fresh(['account', 'technicianProfile.specialties']);
+     }
+ 
+     /** @return array<string, mixed> */
+@@ -351,6 +370,8 @@ private function staffRow(Employee $e): array
+             'role' => $e->account?->role,
+             'specialty' => $e->technicianProfile?->specialty,
+             'level' => $e->technicianProfile?->level,
++            'experience_years' => $e->technicianProfile?->experience_years,
++            'specialties' => $e->technicianProfile?->specialties->map->only(['id', 'name', 'is_active']) ?? [],
+             'status' => $e->status,
+             'joined_at' => $e->created_at?->toIso8601String(),
+         ];
+diff --git a/backend/app/Http/Controllers/Api/AdminTechnicianSpecialtyController.php b/backend/app/Http/Controllers/Api/AdminTechnicianSpecialtyController.php
+new file mode 100644
+index 0000000..d116c15
+--- /dev/null
++++ b/backend/app/Http/Controllers/Api/AdminTechnicianSpecialtyController.php
+@@ -0,0 +1,247 @@
++<?php
++
++namespace App\Http\Controllers\Api;
++
++use App\Http\Controllers\Controller;
++use App\Models\Account;
++use App\Models\Employee;
++use App\Models\Service;
++use App\Models\Specialty;
++use App\Models\TechnicianProfile;
++use App\Services\TechnicianScheduleService;
++use App\Support\GarageDay;
++use Carbon\CarbonImmutable;
++use Illuminate\Database\Eloquent\Relations\BelongsToMany;
++use Illuminate\Database\UniqueConstraintViolationException;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Validation\Rule;
++use Illuminate\Validation\ValidationException;
++
++class AdminTechnicianSpecialtyController extends Controller
++{
++    public function index(): JsonResponse
++    {
++        return response()->json(['data' => Specialty::query()->orderBy('name')->orderBy('id')->get()]);
++    }
++
++    public function store(Request $request): JsonResponse
++    {
++        return $this->saveSpecialty($request, new Specialty);
++    }
++
++    public function update(Request $request, string $specialty): JsonResponse
++    {
++        return $this->saveSpecialty($request, Specialty::query()->findOrFail($specialty));
++    }
++
++    public function profile(string $employee): JsonResponse
++    {
++        return response()->json(['data' => $this->profileData($this->technician(Employee::query()->findOrFail($employee)))]);
++    }
++
++    public function updateProfile(Request $request, string $employee): JsonResponse
++    {
++        $input = $request->validate([
++            'revision' => ['required', 'string', 'regex:/^[0-9a-f]{64}$/'],
++            'is_available' => ['required', 'boolean'],
++            'level' => ['required', Rule::in(TechnicianProfile::LEVELS)],
++            'experience_years' => ['present', 'nullable', 'integer', 'between:0,80'],
++            'specialties' => ['present', 'array', 'list', 'max:100'],
++            'specialties.*' => ['required', 'array:id,level'],
++            'specialties.*.id' => ['required', 'integer', 'min:1', 'distinct'],
++            'specialties.*.level' => ['present', 'nullable', Rule::in(TechnicianProfile::LEVELS)],
++        ]);
++
++        $data = DB::transaction(function () use ($employee, $input): array {
++            $profile = $this->technician(Employee::query()->lockForUpdate()->findOrFail($employee));
++            $profile = TechnicianProfile::query()->lockForUpdate()->findOrFail($profile->id);
++            abort_unless(hash_equals($this->profileData($profile)['revision'], $input['revision']), 409);
++            $this->syncSpecialties($profile->specialties(), $input['specialties'], 'level', 'specialties');
++            $profile->update([
++                'level' => $input['level'],
++                'experience_years' => $input['experience_years'],
++                'is_available' => $input['is_available'],
++            ]);
++
++            return $this->profileData($profile);
++        });
++
++        return response()->json(['data' => $data]);
++    }
++
++    public function requirements(string $service): JsonResponse
++    {
++        return response()->json(['data' => $this->requirementData(Service::query()->findOrFail($service))]);
++    }
++
++    public function updateRequirements(Request $request, string $service): JsonResponse
++    {
++        $input = $request->validate([
++            'revision' => ['required', 'string', 'regex:/^[0-9a-f]{64}$/'],
++            'configured' => ['required', 'boolean'],
++            'requirements' => ['present', 'array', 'list', 'max:100'],
++            'requirements.*' => ['required', 'array:id,minimum_level'],
++            'requirements.*.id' => ['required', 'integer', 'min:1', 'distinct'],
++            'requirements.*.minimum_level' => ['required', Rule::in(TechnicianProfile::LEVELS)],
++        ]);
++
++        if (! $input['configured'] && $input['requirements'] !== []) {
++            throw ValidationException::withMessages(['requirements' => 'Chỉ chọn chuyên môn khi dịch vụ đã được cấu hình.']);
++        }
++
++        $data = DB::transaction(function () use ($service, $input): array {
++            $service = Service::query()->lockForUpdate()->findOrFail($service);
++            abort_unless(hash_equals($this->requirementData($service)['revision'], $input['revision']), 409);
++            $this->syncSpecialties($service->specialtyRequirements(), $input['requirements'], 'minimum_level', 'requirements');
++            $service->specialty_requirements_configured = $input['configured'];
++            $service->save();
++
++            return $this->requirementData($service);
++        });
++
++        return response()->json(['data' => $data]);
++    }
++
++    public function schedule(Request $request, string $employee, TechnicianScheduleService $calendar): JsonResponse
++    {
++        $input = $request->validate([
++            'from' => ['required', 'date_format:Y-m-d'],
++            'to' => ['required', 'date_format:Y-m-d', 'after_or_equal:from'],
++        ]);
++        $from = $this->day($input['from']);
++        $to = $this->day($input['to']);
++        if ($to > $from->addDays(30)) {
++            throw ValidationException::withMessages(['to' => 'Chỉ có thể xem tối đa 31 ngày mỗi lần.']);
++        }
++
++        return response()->json(['data' => $calendar->days($this->technician(Employee::query()->findOrFail($employee)), $from, $to)]);
++    }
++
++    public function updateSchedule(Request $request, string $employee, TechnicianScheduleService $calendar): JsonResponse
++    {
++        $input = $request->validate([
++            'date' => ['required', 'date_format:Y-m-d'],
++            'revision' => ['required', 'string', 'regex:/^[0-9a-f]{64}$/'],
++
++            'mode' => ['required', Rule::in(['DEFAULT', 'SHIFT', 'OFF'])],
++            'shift_start' => ['required_if:mode,SHIFT', 'prohibited_unless:mode,SHIFT', 'nullable', 'date_format:H:i'],
++            'shift_end' => ['required_if:mode,SHIFT', 'prohibited_unless:mode,SHIFT', 'nullable', 'date_format:H:i', 'after:shift_start'],
++            'note' => ['nullable', 'string', 'max:255'],
++        ]);
++        $day = $this->day($input['date']);
++
++        $updated = DB::transaction(function () use ($employee, $calendar, $input, $day): array {
++            $profile = $this->technician(Employee::query()->lockForUpdate()->findOrFail($employee));
++            $window = $calendar->days($profile, $day, $day)[0];
++            abort_unless(hash_equals($window['revision'], $input['revision']), 409);
++            if ($input['mode'] === 'SHIFT' && ($window['garage_start'] === null
++                || $input['shift_start'] < $window['garage_start'] || $input['shift_end'] > $window['garage_end'])) {
++                throw ValidationException::withMessages(['shift_start' => 'Ca phải nằm trong giờ mở cửa của gara và không rơi vào ngày gara nghỉ.']);
++            }
++
++            $profile->schedules()->updateOrCreate(['work_date' => $input['date']], [
++                'shift_start' => $input['shift_start'] ?? null,
++                'shift_end' => $input['shift_end'] ?? null,
++                'is_off' => $input['mode'] === 'OFF',
++                'note' => $input['note'] ?? null,
++            ]);
++
++            return $calendar->days($profile, $day, $day)[0];
++        });
++
++        return response()->json(['data' => $updated]);
++    }
++
++    private function saveSpecialty(Request $request, Specialty $specialty): JsonResponse
++    {
++        $data = $request->validate([
++            'name' => ['required', 'string', 'max:100'],
++            'is_active' => ['required', 'boolean'],
++        ]);
++        $name = Specialty::normalizeName($data['name']);
++        if ($name === '') {
++            throw ValidationException::withMessages(['name' => 'Nhập tên chuyên môn.']);
++        }
++
++        $creating = ! $specialty->exists;
++        try {
++            $specialty->fill([
++                'name' => $name,
++                'normalized_name' => Specialty::nameKey($name),
++                'is_active' => $data['is_active'],
++            ])->save();
++        } catch (UniqueConstraintViolationException) {
++            throw ValidationException::withMessages(['name' => 'Tên chuyên môn đã tồn tại.']);
++        }
++
++        return response()->json(['data' => $specialty], $creating ? 201 : 200);
++    }
++
++    private function technician(Employee $employee): TechnicianProfile
++    {
++        abort_unless($employee->account?->role === Account::ROLE_TECHNICIAN, 404);
++
++        return $employee->technicianProfile()->firstOrFail();
++    }
++
++    private function profileData(TechnicianProfile $profile): array
++    {
++        $employee = $profile->employee;
++
++        return $this->withRevision([
++            'employee_id' => $employee->id,
++            'name' => $employee->full_name,
++            'level' => $profile->level,
++            'experience_years' => $profile->experience_years,
++            'legacy_specialty' => $profile->specialty,
++            'account_status' => $employee->account?->status,
++            'employee_status' => $employee->status,
++            'is_available' => $profile->is_available,
++            'specialties' => $profile->specialties()->orderBy('name')->orderBy('specialties.id')->get()->map(fn (Specialty $specialty) => [
++                ...$specialty->only(['id', 'name', 'is_active']),
++                'level' => $specialty->pivot->level,
++                'effective_level' => $specialty->pivot->level ?? $profile->level,
++            ]),
++        ]);
++    }
++
++    private function requirementData(Service $service): array
++    {
++        return $this->withRevision([
++            'service_id' => $service->id,
++            'configured' => (bool) $service->specialty_requirements_configured,
++            'requirements' => $service->specialtyRequirements()->orderBy('name')->orderBy('specialties.id')->get()->map(fn (Specialty $specialty) => [
++                ...$specialty->only(['id', 'name', 'is_active']),
++                'minimum_level' => $specialty->pivot->minimum_level,
++            ]),
++        ]);
++    }
++
++    private function withRevision(array $data): array
++    {
++        return [...$data, 'revision' => hash('sha256', json_encode($data, JSON_THROW_ON_ERROR))];
++    }
++
++    private function syncSpecialties(BelongsToMany $relation, array $items, string $levelField, string $field): void
++    {
++        $ids = array_map('intval', array_column($items, 'id'));
++        $existing = $relation->allRelatedIds()->map(fn ($id) => (int) $id)->all();
++        $catalog = Specialty::query()->whereKey($ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
++        $pivot = [];
++        foreach ($items as $item) {
++            $id = (int) $item['id'];
++            if (! $catalog->has($id) || (! $catalog[$id]->is_active && ! in_array($id, $existing, true))) {
++                throw ValidationException::withMessages([$field => 'Chuyên môn không tồn tại hoặc đã ngừng sử dụng.']);
++            }
++            $pivot[$id] = [$levelField => $item[$levelField]];
++        }
++        $relation->sync($pivot);
++    }
++
++    private function day(string $date): CarbonImmutable
++    {
++        return CarbonImmutable::createFromFormat('!Y-m-d', $date, GarageDay::TIMEZONE);
++    }
++}
+diff --git a/backend/app/Models/Service.php b/backend/app/Models/Service.php
+index e6a923a..a14d385 100644
+--- a/backend/app/Models/Service.php
++++ b/backend/app/Models/Service.php
+@@ -113,6 +113,11 @@ public function inspectionRecommendations(): HasMany
+         return $this->hasMany(InspectionRecommendation::class);
+     }
+ 
++    public function specialtyRequirements(): BelongsToMany
++    {
++        return $this->belongsToMany(Specialty::class)->withPivot('minimum_level');
++    }
++
+     public function steps(): HasMany
+     {
+         return $this->hasMany(ServiceStep::class)->orderBy('step_order');
+diff --git a/backend/app/Models/Specialty.php b/backend/app/Models/Specialty.php
+new file mode 100644
+index 0000000..fb0711d
+--- /dev/null
++++ b/backend/app/Models/Specialty.php
+@@ -0,0 +1,42 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Attributes\Fillable;
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsToMany;
++use Illuminate\Support\Str;
++use Normalizer;
++
++#[Fillable(['name', 'normalized_name', 'is_active'])]
++class Specialty extends Model
++{
++    protected $hidden = ['normalized_name'];
++
++    protected function casts(): array
++    {
++        return ['is_active' => 'boolean'];
++    }
++
++    public static function normalizeName(string $name): string
++    {
++        $name = Str::squish($name);
++
++        return Normalizer::normalize($name, Normalizer::FORM_C) ?: $name;
++    }
++
++    public static function nameKey(string $name): string
++    {
++        return hash('sha256', Str::lower(self::normalizeName($name)));
++    }
++
++    public function technicians(): BelongsToMany
++    {
++        return $this->belongsToMany(TechnicianProfile::class)->withPivot('level');
++    }
++
++    public function services(): BelongsToMany
++    {
++        return $this->belongsToMany(Service::class)->withPivot('minimum_level');
++    }
++}
+diff --git a/backend/app/Models/TechnicianProfile.php b/backend/app/Models/TechnicianProfile.php
+index 239d9b4..935040b 100644
+--- a/backend/app/Models/TechnicianProfile.php
++++ b/backend/app/Models/TechnicianProfile.php
+@@ -6,17 +6,21 @@
+ use Illuminate\Database\Eloquent\Factories\HasFactory;
+ use Illuminate\Database\Eloquent\Model;
+ use Illuminate\Database\Eloquent\Relations\BelongsTo;
++use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+ use Illuminate\Database\Eloquent\Relations\HasMany;
+ 
+-#[Fillable(['employee_id', 'specialty', 'level', 'is_available'])]
++#[Fillable(['employee_id', 'specialty', 'level', 'is_available', 'experience_years'])]
+ class TechnicianProfile extends Model
+ {
+     use HasFactory;
+ 
++    public const LEVELS = ['JUNIOR', 'SENIOR', 'EXPERT'];
++
+     protected function casts(): array
+     {
+         return [
+             'is_available' => 'boolean',
++            'experience_years' => 'integer',
+         ];
+     }
+ 
+@@ -25,6 +29,16 @@ public function employee(): BelongsTo
+         return $this->belongsTo(Employee::class);
+     }
+ 
++    public function specialties(): BelongsToMany
++    {
++        return $this->belongsToMany(Specialty::class)->withPivot('level');
++    }
++
++    public function schedules(): HasMany
++    {
++        return $this->hasMany(TechnicianSchedule::class, 'technician_id');
++    }
++
+     public function assignments(): HasMany
+     {
+         return $this->hasMany(Assignment::class, 'technician_id');
+diff --git a/backend/app/Models/TechnicianSchedule.php b/backend/app/Models/TechnicianSchedule.php
+new file mode 100644
+index 0000000..9d34f16
+--- /dev/null
++++ b/backend/app/Models/TechnicianSchedule.php
+@@ -0,0 +1,23 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Attributes\Fillable;
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++#[Fillable(['work_date', 'shift_start', 'shift_end', 'is_off', 'note'])]
++class TechnicianSchedule extends Model
++{
++    public $timestamps = false;
++
++    protected function casts(): array
++    {
++        return ['is_off' => 'boolean'];
++    }
++
++    public function technician(): BelongsTo
++    {
++        return $this->belongsTo(TechnicianProfile::class, 'technician_id');
++    }
++}
+diff --git a/backend/app/Services/TechnicianScheduleService.php b/backend/app/Services/TechnicianScheduleService.php
+new file mode 100644
+index 0000000..67866e3
+--- /dev/null
++++ b/backend/app/Services/TechnicianScheduleService.php
+@@ -0,0 +1,56 @@
++<?php
++
++namespace App\Services;
++
++use App\Models\Holiday;
++use App\Models\TechnicianProfile;
++use App\Models\WorkingHour;
++use Carbon\CarbonImmutable;
++
++class TechnicianScheduleService
++{
++    public function days(TechnicianProfile $technician, CarbonImmutable $from, CarbonImmutable $to): array
++    {
++        $hours = WorkingHour::query()->get()->keyBy('day_of_week');
++        $holidays = Holiday::query()->where('holiday_date', '>=', $from->toDateString())
++            ->where('holiday_date', '<', $to->addDay()->toDateString())
++            ->get()->keyBy(fn (Holiday $holiday) => $holiday->holiday_date->toDateString());
++        $schedules = $technician->schedules()->whereBetween('work_date', [$from->toDateString(), $to->toDateString()])
++            ->get()->keyBy('work_date');
++        $days = [];
++
++        for ($date = $from; $date <= $to; $date = $date->addDay()) {
++            $day = $date->toDateString();
++            $hoursForDay = $hours->get($date->dayOfWeek);
++            $holiday = $holidays->get($day);
++            $schedule = $schedules->get($day);
++            $open = $hoursForDay?->is_active && ! $holiday && $hoursForDay->open_time < $hoursForDay->close_time;
++            $start = $open ? substr($hoursForDay->open_time, 0, 5) : null;
++            $end = $open ? substr($hoursForDay->close_time, 0, 5) : null;
++            $customStart = $schedule?->shift_start === null ? null : substr($schedule->shift_start, 0, 5);
++            $customEnd = $schedule?->shift_end === null ? null : substr($schedule->shift_end, 0, 5);
++            $effectiveStart = $open && ! $schedule?->is_off ? max($start, $customStart ?? $start) : null;
++            $effectiveEnd = $open && ! $schedule?->is_off ? min($end, $customEnd ?? $end) : null;
++            $hasShift = $effectiveStart !== null && $effectiveEnd !== null && $effectiveStart < $effectiveEnd;
++
++            $days[] = [
++                'date' => $day,
++                'garage_start' => $start,
++                'garage_end' => $end,
++                'garage_holiday' => $holiday !== null,
++                'holiday_reason' => $holiday?->reason,
++                'mode' => $schedule?->is_off ? 'OFF' : ($customStart !== null || $customEnd !== null ? 'SHIFT' : 'DEFAULT'),
++                'shift_start' => $customStart,
++                'shift_end' => $customEnd,
++                'effective_start' => $hasShift ? $effectiveStart : null,
++                'effective_end' => $hasShift ? $effectiveEnd : null,
++                'note' => $schedule?->note,
++                'revision' => hash('sha256', serialize([
++                    $technician->id, $day, $schedule?->id, $customStart, $customEnd, $schedule?->is_off, $schedule?->note,
++                ])),
++            ];
++        }
++
++        return $days;
++    }
++}
+diff --git a/backend/database/migrations/2026_12_05_000001_add_technician_specialty_management.php b/backend/database/migrations/2026_12_05_000001_add_technician_specialty_management.php
+new file mode 100644
+index 0000000..b2b3124
+--- /dev/null
++++ b/backend/database/migrations/2026_12_05_000001_add_technician_specialty_management.php
+@@ -0,0 +1,64 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Schema;
++use Illuminate\Support\Str;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::create('specialties', function (Blueprint $table): void {
++            $table->id();
++            $table->string('name', 100);
++            $table->char('normalized_name', 64)->unique();
++            $table->boolean('is_active')->default(true);
++            $table->timestamps();
++        });
++
++        Schema::table('technician_profiles', function (Blueprint $table): void {
++            $table->unsignedTinyInteger('experience_years')->nullable();
++        });
++
++        Schema::table('services', function (Blueprint $table): void {
++            $table->boolean('specialty_requirements_configured')->default(false);
++        });
++
++        Schema::create('specialty_technician_profile', function (Blueprint $table): void {
++            $table->foreignId('technician_profile_id')->constrained()->cascadeOnDelete();
++            $table->foreignId('specialty_id')->constrained()->restrictOnDelete();
++            $table->string('level', 16)->nullable();
++            $table->primary(['technician_profile_id', 'specialty_id'], 'stp_primary');
++            $table->index('specialty_id', 'stp_specialty_index');
++        });
++
++        Schema::create('service_specialty', function (Blueprint $table): void {
++            $table->foreignId('service_id')->constrained()->cascadeOnDelete();
++            $table->foreignId('specialty_id')->constrained()->restrictOnDelete();
++            $table->string('minimum_level', 16);
++            $table->primary(['service_id', 'specialty_id'], 'service_specialty_primary');
++            $table->index('specialty_id', 'service_specialty_index');
++        });
++
++        $now = now();
++        $names = ['Bảo dưỡng tổng quát', 'Động cơ', 'Gầm - Phanh - Lốp', 'Điện - Điều hòa', 'Hộp số', 'Đồng sơn'];
++        DB::table('specialties')->insert(array_map(static fn (string $name) => [
++            'name' => $name,
++            'normalized_name' => hash('sha256', Str::lower($name)),
++            'is_active' => true,
++            'created_at' => $now,
++            'updated_at' => $now,
++        ], $names));
++    }
++
++    public function down(): void
++    {
++        Schema::dropIfExists('service_specialty');
++        Schema::dropIfExists('specialty_technician_profile');
++        Schema::table('services', fn (Blueprint $table) => $table->dropColumn('specialty_requirements_configured'));
++        Schema::table('technician_profiles', fn (Blueprint $table) => $table->dropColumn('experience_years'));
++        Schema::dropIfExists('specialties');
++    }
++};
+diff --git a/backend/routes/api.php b/backend/routes/api.php
+index c97fd03..ce1a871 100644
+--- a/backend/routes/api.php
++++ b/backend/routes/api.php
+@@ -10,6 +10,7 @@
+ use App\Http\Controllers\Api\AdminPeopleController;
+ use App\Http\Controllers\Api\AdminServiceCategoryController;
+ use App\Http\Controllers\Api\AdminServiceController;
++use App\Http\Controllers\Api\AdminTechnicianSpecialtyController;
+ use App\Http\Controllers\Api\AdminVehicleCatalogController;
+ use App\Http\Controllers\Api\AdvisorAppointmentController;
+ use App\Http\Controllers\Api\AdvisorDashboardController;
+@@ -344,6 +345,18 @@
+         // Xóa hẳn: chỉ cho dịch vụ đã ngừng và chưa từng được dùng.
+         Route::delete('admin/services/{service}/permanent', [AdminServiceController::class, 'destroyPermanently'])->whereNumber('service');
+         // P5: bước chuẩn + phút chuẩn của dịch vụ.
++        Route::controller(AdminTechnicianSpecialtyController::class)->prefix('admin')->group(function (): void {
++            Route::get('specialties', 'index');
++            Route::post('specialties', 'store');
++            Route::patch('specialties/{specialty}', 'update')->whereNumber('specialty');
++            Route::get('staff/{employee}/technician-profile', 'profile')->whereNumber('employee');
++            Route::put('staff/{employee}/technician-profile', 'updateProfile')->whereNumber('employee');
++            Route::get('staff/{employee}/schedule', 'schedule')->whereNumber('employee');
++            Route::put('staff/{employee}/schedule', 'updateSchedule')->whereNumber('employee');
++            Route::get('services/{service}/specialty-requirements', 'requirements')->whereNumber('service');
++            Route::put('services/{service}/specialty-requirements', 'updateRequirements')->whereNumber('service');
++        });
++
+         Route::get('admin/services/{service}/steps', [AdminServiceController::class, 'steps']);
+         Route::put('admin/services/{service}/steps', [AdminServiceController::class, 'syncSteps']);
+ 
+diff --git a/backend/tests/Feature/AdminTechnicianSpecialtyTest.php b/backend/tests/Feature/AdminTechnicianSpecialtyTest.php
+new file mode 100644
+index 0000000..6eebd7c
+--- /dev/null
++++ b/backend/tests/Feature/AdminTechnicianSpecialtyTest.php
+@@ -0,0 +1,247 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Models\Account;
++use App\Models\Employee;
++use App\Models\Holiday;
++use App\Models\Service;
++use App\Models\TechnicianProfile;
++use App\Models\WorkingHour;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Facades\Schema;
++use Illuminate\Testing\TestResponse;
++use Tests\TestCase;
++
++class AdminTechnicianSpecialtyTest extends TestCase
++{
++    use RefreshDatabase;
++
++    private const API = '/api/admin';
++
++    public function test_admin_manages_catalog_and_legacy_mapping_and_staff_updates_preserve_profile(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $profile = $this->technician();
++        $employee = $profile->employee;
++        $uri = self::API.'/staff/'.$employee->id.'/technician-profile';
++        $this->getJson($uri)->assertOk()->assertJsonPath('data.legacy_specialty', 'Unmapped legacy value')
++            ->assertJsonPath('data.experience_years', null)->assertJsonCount(0, 'data.specialties');
++
++        $engine = $this->newSpecialty('Động cơ diesel');
++        $electrical = $this->newSpecialty('Điện');
++        $this->postJson(self::API.'/specialties', ['name' => '  ĐỘNG   CƠ  DIESEL  ', 'is_active' => true])
++            ->assertUnprocessable()->assertJsonValidationErrors('name');
++
++        $payload = ['level' => 'SENIOR', 'experience_years' => 7, 'is_available' => true, 'specialties' => [
++            ['id' => $engine, 'level' => 'EXPERT'], ['id' => $electrical, 'level' => null],
++        ]];
++        $this->updateResource($uri, $payload)->assertOk()->assertJsonPath('data.level', 'SENIOR')
++            ->assertJsonPath('data.experience_years', 7)->assertJsonCount(2, 'data.specialties')
++            ->assertJsonFragment(['id' => $engine, 'level' => 'EXPERT', 'effective_level' => 'EXPERT'])
++            ->assertJsonFragment(['id' => $electrical, 'level' => null, 'effective_level' => 'SENIOR'])
++            ->assertJsonPath('data.is_available', true);
++
++        $this->patchJson(self::API.'/staff/'.$employee->id, [
++            'name' => 'Updated technician', 'phone' => '0912345678', 'email' => $employee->account->email,
++            'role' => Account::ROLE_TECHNICIAN, 'status' => 'ACTIVE',
++        ])->assertOk()->assertJsonPath('data.specialty', 'Unmapped legacy value')->assertJsonPath('data.level', 'SENIOR')
++            ->assertJsonPath('data.experience_years', 7)->assertJsonCount(2, 'data.specialties');
++        $this->getJson(self::API.'/staff?specialty_id='.$engine.'&level=SENIOR&search=Updated')
++            ->assertOk()->assertJsonPath('data.0.id', $employee->id)->assertJsonCount(1, 'data');
++        $this->getJson(self::API.'/staff?specialty_id='.$engine.'&level=JUNIOR')->assertOk()->assertJsonCount(0, 'data');
++
++        $this->patchJson(self::API.'/specialties/'.$engine, ['name' => 'Động cơ diesel', 'is_active' => false])->assertOk();
++        $this->updateResource($uri, $payload)->assertOk()->assertJsonFragment(['id' => $engine, 'is_active' => false]);
++        $other = $this->technician();
++        $this->updateResource(self::API.'/staff/'.$other->employee_id.'/technician-profile', $payload)->assertUnprocessable();
++        $this->assertDatabaseHas('specialty_technician_profile', ['technician_profile_id' => $profile->id, 'specialty_id' => $engine]);
++        $this->assertDatabaseMissing('specialty_technician_profile', ['technician_profile_id' => $other->id]);
++        $this->updateResource($uri, [...$payload, 'experience_years' => 0])->assertOk()->assertJsonPath('data.experience_years', 0);
++        $this->updateResource($uri, [...$payload, 'experience_years' => null])->assertOk()->assertJsonPath('data.experience_years', null);
++        $this->updateResource($uri, [...$payload, 'experience_years' => -1])->assertUnprocessable()->assertJsonValidationErrors('experience_years');
++        $this->updateResource($uri, [...$payload, 'experience_years' => 81,
++            'specialties' => [...$payload['specialties'], ['id' => $engine, 'level' => null]],
++        ])->assertUnprocessable()->assertJsonValidationErrors(['experience_years', 'specialties.0.id']);
++    }
++
++    public function test_service_requirements_distinguish_unconfigured_and_none_and_preserve_inactive_links(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $service = Service::factory()->create();
++        $uri = self::API.'/services/'.$service->id.'/specialty-requirements';
++        $id = $this->newSpecialty('Điều hòa');
++        $this->getJson($uri)->assertOk()->assertJsonPath('data.configured', false)->assertJsonCount(0, 'data.requirements');
++        $this->updateResource($uri, ['configured' => true, 'requirements' => []])
++            ->assertOk()->assertJsonPath('data.configured', true)->assertJsonCount(0, 'data.requirements');
++        $second = $this->newSpecialty('Hiệu chỉnh cảm biến');
++        $payload = ['configured' => true, 'requirements' => [
++            ['id' => $id, 'minimum_level' => 'SENIOR'], ['id' => $second, 'minimum_level' => 'EXPERT'],
++        ]];
++        $this->updateResource($uri, $payload)->assertOk()->assertJsonCount(2, 'data.requirements')
++            ->assertJsonFragment(['id' => $id, 'minimum_level' => 'SENIOR'])
++            ->assertJsonFragment(['id' => $second, 'minimum_level' => 'EXPERT']);
++        $this->patchJson(self::API.'/specialties/'.$id, ['name' => 'Điều hòa', 'is_active' => false])->assertOk();
++        $this->getJson($uri)->assertOk()->assertJsonFragment(['id' => $id, 'is_active' => false]);
++        $this->updateResource($uri, $payload)->assertOk();
++        $this->updateResource($uri, [...$payload, 'configured' => false])->assertUnprocessable()->assertJsonValidationErrors('requirements');
++        $this->updateResource($uri, ['configured' => true, 'requirements' => [['id' => 99999, 'minimum_level' => 'JUNIOR']]])
++            ->assertUnprocessable()->assertJsonValidationErrors('requirements');
++        $this->assertDatabaseHas('service_specialty', ['service_id' => $service->id, 'specialty_id' => $id, 'minimum_level' => 'SENIOR']);
++        $this->assertDatabaseHas('service_specialty', ['service_id' => $service->id, 'specialty_id' => $second, 'minimum_level' => 'EXPERT']);
++    }
++
++    public function test_schedule_integrates_garage_hours_closures_holidays_and_existing_overrides(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $id = $this->technician()->employee_id;
++        $uri = self::API.'/staff/'.$id.'/schedule';
++        $monday = WorkingHour::query()->create(['day_of_week' => 1, 'open_time' => '08:00', 'close_time' => '17:00', 'is_active' => true]);
++        WorkingHour::query()->create(['day_of_week' => 2, 'open_time' => '08:00', 'close_time' => '17:00', 'is_active' => true]);
++        Holiday::query()->create(['holiday_date' => '2026-12-08', 'reason' => 'Garage holiday']);
++
++        $this->getJson($uri.'?from=2026-12-07&to=2026-12-09')->assertOk()
++            ->assertJsonPath('data.0.effective_start', '08:00')->assertJsonPath('data.0.mode', 'DEFAULT')
++            ->assertJsonPath('data.1.garage_holiday', true)->assertJsonPath('data.1.effective_start', null)
++            ->assertJsonPath('data.2.garage_start', null);
++        $days = $this->getJson($uri.'?from=2026-12-07&to=2026-12-08')->assertOk()->json('data');
++        $shift = ['date' => '2026-12-07', 'mode' => 'SHIFT', 'shift_start' => '09:00', 'shift_end' => '16:00'];
++        $revision = $days[0]['revision'];
++        $this->updateResource($uri, [...$shift, 'revision' => $revision, 'shift_end' => '09:00'])->assertUnprocessable();
++        $this->updateResource($uri, [...$shift, 'revision' => $revision, 'shift_end' => '08:59'])->assertUnprocessable();
++        $this->updateResource($uri, [...$shift, 'revision' => $revision, 'shift_start' => '07:00'])->assertUnprocessable();
++        $this->updateResource($uri, [...$shift, 'date' => '2026-12-08', 'revision' => $days[1]['revision']])->assertUnprocessable();
++        $savedRevision = $this->updateResource($uri, [...$shift, 'revision' => $revision])
++            ->assertOk()->assertJsonPath('data.effective_start', '09:00')->json('data.revision');
++        $this->updateResource($uri, [...$shift, 'revision' => $revision, 'shift_end' => '15:00'])->assertConflict();
++        $monday->update(['open_time' => '10:00']);
++        $this->getJson($uri.'?from=2026-12-07&to=2026-12-07')->assertOk()
++            ->assertJsonPath('data.0.shift_start', '09:00')->assertJsonPath('data.0.effective_start', '10:00');
++        $monday->update(['open_time' => '16:00']);
++        $this->getJson($uri.'?from=2026-12-07&to=2026-12-07')->assertOk()
++            ->assertJsonPath('data.0.mode', 'SHIFT')->assertJsonPath('data.0.effective_start', null)
++            ->assertJsonPath('data.0.effective_end', null);
++        $offRevision = $this->updateResource($uri, ['date' => '2026-12-07', 'mode' => 'OFF', 'note' => 'Nghỉ phép', 'revision' => $savedRevision])
++            ->assertOk()->assertJsonPath('data.effective_start', null)->assertJsonPath('data.mode', 'OFF')->json('data.revision');
++        $this->updateResource($uri, ['date' => '2026-12-07', 'mode' => 'DEFAULT', 'revision' => $offRevision])
++            ->assertOk()->assertJsonPath('data.effective_start', '16:00')->assertJsonPath('data.mode', 'DEFAULT');
++        $this->getJson($uri.'?from=2026-12-28&to=2027-01-03')->assertOk()
++            ->assertJsonCount(7, 'data')->assertJsonPath('data.4.date', '2027-01-01');
++        $this->assertDatabaseCount('technician_schedules', 1);
++        $this->getJson($uri.'?from=2026-12-01&to=2027-01-01')->assertUnprocessable()->assertJsonValidationErrors('to');
++    }
++
++    public function test_default_catalog_and_vietnamese_unicode_names(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $this->getJson(self::API.'/specialties')->assertOk()->assertJsonCount(6, 'data')
++            ->assertJsonFragment(['name' => 'Động cơ', 'is_active' => true]);
++        $this->postJson(self::API.'/specialties', [
++            'name' => "  ĐO\u{0323}\u{0302}NG   CO\u{031B}  ", 'is_active' => true,
++        ])->assertUnprocessable()->assertJsonValidationErrors('name');
++        $this->newSpecialty('Dong co');
++        $this->assertDatabaseHas('specialties', ['name' => 'Dong co']);
++    }
++
++    public function test_routes_require_active_admin_and_profile_requires_technician_role(): void
++    {
++        $id = $this->technician()->employee_id;
++        $service = Service::factory()->create();
++        $paths = ['specialties', "staff/{$id}/technician-profile", "staff/{$id}/schedule?from=2026-12-07&to=2026-12-07", "services/{$service->id}/specialty-requirements"];
++        $this->getJson(self::API.'/specialties')->assertUnauthorized();
++        $this->getJson(self::API.'/staff/99999/technician-profile')->assertUnauthorized();
++        foreach ([Account::factory()->advisor(), Account::factory()->technician(), Account::factory()->customer(), Account::factory()->admin()->state(['status' => Account::STATUS_LOCKED])] as $factory) {
++            $this->actingAs($factory->create());
++            foreach ($paths as $path) {
++                $this->getJson(self::API.'/'.$path)->assertForbidden();
++            }
++            $this->getJson(self::API.'/staff/99999/technician-profile')->assertForbidden();
++            $this->patchJson(self::API.'/specialties/99999', [])->assertForbidden();
++            $this->postJson(self::API.'/specialties', ['name' => 'Forbidden', 'is_active' => true])->assertForbidden();
++            $this->putJson(self::API."/staff/{$id}/technician-profile", [])->assertForbidden();
++            $this->putJson(self::API."/staff/{$id}/schedule", [])->assertForbidden();
++            $this->putJson(self::API."/services/{$service->id}/specialty-requirements", [])->assertForbidden();
++        }
++        $this->actingAs(Account::factory()->admin()->create());
++        $advisor = Employee::factory()->create(['account_id' => Account::factory()->advisor()->create()->id]);
++        $this->getJson(self::API.'/staff/'.$advisor->id.'/technician-profile')->assertNotFound();
++    }
++
++    public function test_migration_rolls_back_only_its_own_schema_and_preserves_existing_data(): void
++    {
++        $profile = $this->technician();
++        $service = Service::factory()->create();
++        $profile->schedules()->create(['work_date' => '2026-12-07', 'is_off' => true]);
++        $migration = require database_path('migrations/2026_12_05_000001_add_technician_specialty_management.php');
++
++        $migration->down();
++        try {
++            $this->assertFalse(Schema::hasTable('specialties'));
++            $this->assertFalse(Schema::hasTable('service_specialty'));
++            $this->assertFalse(Schema::hasTable('specialty_technician_profile'));
++            $this->assertFalse(Schema::hasColumn('technician_profiles', 'experience_years'));
++            $this->assertFalse(Schema::hasColumn('services', 'specialty_requirements_configured'));
++            $this->assertDatabaseHas('technician_profiles', ['id' => $profile->id, 'specialty' => 'Unmapped legacy value']);
++            $this->assertDatabaseHas('services', ['id' => $service->id]);
++            $this->assertDatabaseHas('technician_schedules', ['technician_id' => $profile->id, 'work_date' => '2026-12-07']);
++        } finally {
++            $migration->up();
++        }
++
++        $this->assertTrue(Schema::hasTable('specialty_technician_profile'));
++        $this->assertDatabaseCount('specialties', 6);
++        $this->assertDatabaseHas('technician_profiles', ['id' => $profile->id, 'experience_years' => null]);
++    }
++
++    public function test_profile_and_requirements_reject_stale_updates_and_allow_availability_edits(): void
++    {
++        $this->actingAs(Account::factory()->admin()->create());
++        $profile = $this->technician();
++        $staffUri = self::API.'/staff/'.$profile->employee_id.'/technician-profile';
++        $staffRevision = $this->getJson($staffUri)->assertOk()->json('data.revision');
++        $staff = [
++            'revision' => $staffRevision, 'is_available' => false, 'level' => 'JUNIOR',
++            'experience_years' => 0, 'specialties' => [],
++        ];
++        $this->putJson($staffUri, $staff)->assertOk()->assertJsonPath('data.is_available', false)
++            ->assertJsonPath('data.account_status', 'ACTIVE');
++        $this->putJson($staffUri, [...$staff, 'is_available' => true])->assertConflict();
++        $this->assertFalse($profile->fresh()->is_available);
++        $this->putJson($staffUri, array_diff_key($staff, ['revision' => true]))
++            ->assertUnprocessable()->assertJsonValidationErrors('revision');
++
++        $employee = $profile->employee;
++        $this->patchJson(self::API.'/staff/'.$employee->id, [
++            'name' => 'QA profile', 'phone' => '0912345678', 'email' => $employee->account->email,
++            'role' => Account::ROLE_TECHNICIAN, 'status' => 'ACTIVE',
++        ])->assertOk();
++        $this->assertFalse($profile->fresh()->is_available);
++
++        $serviceUri = self::API.'/services/'.Service::factory()->create()->id.'/specialty-requirements';
++        $serviceRevision = $this->getJson($serviceUri)->assertOk()->json('data.revision');
++        $this->putJson($serviceUri, ['revision' => $serviceRevision, 'configured' => true, 'requirements' => []])->assertOk();
++        $this->putJson($serviceUri, ['revision' => $serviceRevision, 'configured' => false, 'requirements' => []])->assertConflict();
++        $this->getJson($serviceUri)->assertOk()->assertJsonPath('data.configured', true);
++    }
++
++    private function updateResource(string $uri, array $payload): TestResponse
++    {
++        if (! array_key_exists('revision', $payload)) {
++            $payload['revision'] = $this->getJson($uri)->assertOk()->json('data.revision');
++        }
++
++        return $this->putJson($uri, $payload);
++    }
++
++    private function technician(): TechnicianProfile
++    {
++        $employee = Employee::factory()->create(['account_id' => Account::factory()->technician()->create()->id]);
++
++        return TechnicianProfile::factory()->create(['employee_id' => $employee->id, 'specialty' => 'Unmapped legacy value']);
++    }
++
++    private function newSpecialty(string $name): int
++    {
++        return $this->postJson(self::API.'/specialties', ['name' => $name, 'is_active' => true])->assertCreated()->json('data.id');
++    }
++}
+diff --git a/frontend/src/pages/admin/Services.tsx b/frontend/src/pages/admin/Services.tsx
+index 3982c2f..44f97fc 100644
+--- a/frontend/src/pages/admin/Services.tsx
++++ b/frontend/src/pages/admin/Services.tsx
+@@ -8,6 +8,7 @@ import { useAdminQuery } from "./kit/useAdminQuery";
+ import { useDebounced } from "./kit/useDebounced";
+ import { CategoryDrawer, type CategoryFilter } from "./services/CategoryDrawer";
+ import { ServiceDetailModal, ServiceFormModal } from "./services/ServiceModals";
++import { ServiceRequirementsModal } from "./TechnicianSpecialties";
+ 
+ const PER_PAGE = 8;
+ type StatusFilter = "" | "ACTIVE" | "INACTIVE";
+@@ -30,6 +31,7 @@ export default function Services() {
+   const [page, setPage] = useState(1);
+   const [editing, setEditing] = useState<AdminService | null | undefined>(undefined); // undefined = đóng, null = thêm mới
+   const [viewing, setViewing] = useState<AdminService | null>(null);
++  const [requirements, setRequirements] = useState<AdminService | null>(null);
+   const [showCategories, setShowCategories] = useState(false);
+   const [overrides, setOverrides] = useState<Record<number, Partial<AdminService>>>({});
+   const term = useDebounced(search.trim());
+@@ -176,6 +178,7 @@ export default function Services() {
+                     <Dropdown label={`Thao tác dịch vụ ${s.name}`} items={[
+                       { label: "Chỉnh sửa", icon: "edit", onSelect: () => setEditing(s) },
+                       { label: "Chi tiết & bước chuẩn", icon: "eye", onSelect: () => setViewing(s) },
++                      { label: "Yêu cầu chuyên môn", icon: "wrench", onSelect: () => setRequirements(s) },
+                       { type: "separator" },
+                       active
+                         ? { label: "Ngừng áp dụng", icon: "ban", danger: true, onSelect: () => void stop(s) }
+@@ -204,6 +207,7 @@ export default function Services() {
+         setViewing({ ...viewing, ...change });
+         setOverrides(o => ({ ...o, [viewing.id]: { ...o[viewing.id], ...change } }));
+       }}/>
++    {requirements && <ServiceRequirementsModal id={requirements.id} name={requirements.name} onClose={() => setRequirements(null)}/>}
+     <CategoryDrawer open={showCategories} categories={categories} icons={meta?.icons ?? []} total={meta?.total ?? 0} uncategorized={meta?.uncategorized ?? 0}
+       filter={category} onFilter={pick} onClose={() => setShowCategories(false)} onChanged={() => { cats.reload(); list.reload(); }}/>
+   </AdminPage>;
+diff --git a/frontend/src/pages/admin/Staff.tsx b/frontend/src/pages/admin/Staff.tsx
+index 0dfaa2e..a68490f 100644
+--- a/frontend/src/pages/admin/Staff.tsx
++++ b/frontend/src/pages/admin/Staff.tsx
+@@ -4,21 +4,18 @@ import { Link } from "react-router-dom";
+ import { Button, DataTable, Dropdown, Field, Input, Modal, NEWEST_FIRST, Pagination, SearchInput, Select, buttonClass, useTableSort, type Column } from "../../components/ui";
+ import { Badge } from "../../components/ui/Badge";
+ import { useAppFeedback } from "../../components/ui/feedbackContext";
+-import { adminApi, errorMessage, fmtDate, type AdminStaff, type StaffRole } from "../../services/adminApi";
++import { adminApi, errorMessage, fmtDate, type AdminStaff, type StaffLevel, type StaffRole } from "../../services/adminApi";
+ import { AdminPage, ClearFilters, FilterSelect, Person, Pill, StatCard, Toggle, Toolbar } from "./kit/AdminKit";
+-import { useAdminQuery } from "./kit/useAdminQuery";
+ import { useDebounced } from "./kit/useDebounced";
+ import { usePaged } from "./kit/usePaged";
++import { adminTechnicianApi, skillLabels, useTechnicianQuery } from "../../services/adminTechnicianApi";
++import { SpecialtyCatalogModal, TechnicianProfileModal, TechnicianScheduleModal } from "./TechnicianSpecialties";
+ import { useFieldErrors, type FieldErrors } from "../../components/ui/useFieldErrors";
+ 
+ const roleLabel: Record<StaffRole, string> = { ADVISOR: "Cố vấn dịch vụ", TECHNICIAN: "Kỹ thuật viên" };
+-/** Gợi ý bấm nhanh; chuyên môn vẫn nhập tay tự do (nhiều mục cách nhau bằng dấu phẩy). */
+-const SPECIALTY_TAGS = ["Bảo dưỡng tổng quát", "Động cơ", "Gầm - Phanh - Lốp", "Điện - Điều hòa", "Hộp số", "Đồng sơn"];
+-const SPECIALTY_MAX = 100;
+-const specialtyParts = (text: string) => text.split(",").map(part => part.trim()).filter(Boolean);
+ 
+-type Draft = { name: string; email: string; phone: string; role: StaffRole; specialty: string; status: "ACTIVE" | "INACTIVE"; sendInvite: boolean };
+-const emptyDraft: Draft = { name: "", email: "", phone: "", role: "TECHNICIAN", specialty: "", status: "ACTIVE", sendInvite: true };
++type Draft = { name: string; email: string; phone: string; role: StaffRole; status: "ACTIVE" | "INACTIVE"; sendInvite: boolean };
++const emptyDraft: Draft = { name: "", email: "", phone: "", role: "TECHNICIAN", status: "ACTIVE", sendInvite: true };
+ 
+ /** Nhân sự — dữ liệu thật từ /api/admin/staff (employees + accounts + technician_profiles). */
+ export default function Staff() {
+@@ -26,6 +23,11 @@ export default function Staff() {
+   const [search, setSearch] = useState("");
+   const [role, setRole] = useState<"all" | StaffRole>("all");
+   const [status, setStatus] = useState<"all" | "ACTIVE" | "INACTIVE">("all");
++  const [specialty, setSpecialty] = useState("all");
++  const [level, setLevel] = useState<StaffLevel | "all">("all");
++  const [showCatalog, setShowCatalog] = useState(false);
++  const [profile, setProfile] = useState<AdminStaff | null>(null);
++  const [schedule, setSchedule] = useState<AdminStaff | null>(null);
+   const [editing, setEditing] = useState<AdminStaff | null>(null);
+   const [draft, setDraft] = useState<Draft | null>(null);
+   const [saving, setSaving] = useState(false);
+@@ -33,10 +35,12 @@ export default function Staff() {
+   const term = useDebounced(search.trim());
+ 
+   const tableSort = useTableSort(NEWEST_FIRST);
+-  const params = { search: term, role, status, ...tableSort.params };
+-  const list = useAdminQuery(`staff:${JSON.stringify(params)}`, signal => adminApi.staff(params, signal));
+-  const result = list.data ?? list.stale;
+-  const { pageRows, pagination } = usePaged(result?.data ?? [], 10);
++  const params = { search: term, role, status, specialty_id: specialty, level, ...tableSort.params };
++  const catalog = useTechnicianQuery("specialty-catalog", adminTechnicianApi.specialties, true);
++  const list = useTechnicianQuery(`staff:${JSON.stringify(params)}`, signal => adminApi.staff(params, signal), true);
++  const searching = term !== search.trim();
++  const result = searching ? null : list.data;
++  const { pageRows, pagination, setPage } = usePaged(result?.data ?? [], 10);
+ 
+   const fieldErrors = useFieldErrors();
+   const setField = (patch: Partial<Draft>) => { fieldErrors.clear(...Object.keys(patch)); setDraft(current => current && { ...current, ...patch }); };
+@@ -46,22 +50,12 @@ export default function Staff() {
+     fieldErrors.reset();
+     setDraft(person ? {
+       name: person.name, email: person.email ?? "", phone: person.phone ?? "", role: person.role,
+-      specialty: person.specialty ?? "", status: person.status, sendInvite: false,
++      status: person.status, sendInvite: false,
+     } : emptyDraft);
+   };
+-  /** Bấm tag: chưa có thì thêm vào cuối, có rồi thì bỏ ra. */
+-  const toggleSpecialty = (tag: string) => {
+-    if (!draft) return;
+-    const parts = specialtyParts(draft.specialty);
+-    const exists = parts.some(part => part.toLowerCase() === tag.toLowerCase());
+-    const next = (exists ? parts.filter(part => part.toLowerCase() !== tag.toLowerCase()) : [...parts, tag]).join(", ");
+-    if (next.length > SPECIALTY_MAX) { fieldErrors.mark({ specialty: `Chuyên môn tối đa ${SPECIALTY_MAX} ký tự.` }); return; }
+-    setField({ specialty: next });
+-  };
+ 
+   const payload = (d: Draft) => ({
+     name: d.name.trim(), email: d.email.trim(), phone: d.phone.trim(), role: d.role, status: d.status,
+-    specialty: d.role === "TECHNICIAN" ? specialtyParts(d.specialty).join(", ") || null : null,
+   });
+ 
+   const save = async () => {
+@@ -91,7 +85,7 @@ export default function Staff() {
+     const leaving = person.status === "ACTIVE";
+     if (leaving && !await confirm({ title: `Chuyển ${person.name} sang Nghỉ việc?`, description: "Nhân viên sẽ không được phân công phiếu mới; tài khoản đăng nhập bị tạm ngừng và các phiên đăng nhập bị thu hồi. Có thể cho đi làm lại bất cứ lúc nào.", confirmText: "Chuyển sang nghỉ việc", variant: "warning" })) return;
+     try {
+-      const response = await adminApi.updateStaff(person.id, { ...payload({ ...emptyDraft, name: person.name, email: person.email ?? "", phone: person.phone ?? "", role: person.role, specialty: person.specialty ?? "", status: person.status }), status: leaving ? "INACTIVE" : "ACTIVE" });
++      const response = await adminApi.updateStaff(person.id, { ...payload({ ...emptyDraft, name: person.name, email: person.email ?? "", phone: person.phone ?? "", role: person.role, status: person.status }), status: leaving ? "INACTIVE" : "ACTIVE" });
+       notify(response.message, "success");
+       list.reload();
+     } catch (error) {
+@@ -103,15 +97,18 @@ export default function Staff() {
+     { key: "name", header: "Nhân viên", primary: true, render: s => <Person name={s.name} sub={s.email ?? undefined}/> },
+     { key: "phone", header: "Số điện thoại", render: s => <span className="whitespace-nowrap tabular-nums">{s.phone ?? "—"}</span> },
+     { key: "role", sortKey: "role", header: "Vai trò", render: s => <Pill tone={s.role === "ADVISOR" ? "info" : "violet"}>{roleLabel[s.role]}</Pill> },
+-    { key: "specialty", sortKey: "specialty", header: "Chuyên môn", render: s => s.role === "TECHNICIAN" && s.specialty ? <span className="text-cs-text-2">{s.specialty}</span> : <span className="text-cs-muted">—</span> },
++    { key: "specialty", header: "Chuyên môn", render: s => s.role === "TECHNICIAN" ? <div>
++      <span>{s.specialties?.length ? s.specialties.map(item => item.name + (item.is_active ? "" : " (ngừng)")).join(", ") : s.specialty ? "Cũ · " + s.specialty : "—"}</span>
++      <small className="block text-cs-muted">{s.level ? skillLabels[s.level] : "Chưa ghi nhận tay nghề"}{s.experience_years != null ? " · " + s.experience_years + " năm" : ""}</small>
++    </div> : "—" },
+     { key: "joined", sortKey: "joined", header: "Ngày vào", hideOnMobile: true, render: s => <span className="tabular-nums text-cs-text-2">{fmtDate(s.joined_at)}</span> },
+     { key: "status", sortKey: "status", header: "Trạng thái", render: s => <Badge tone={s.status === "ACTIVE" ? "success" : "neutral"}>{s.status === "ACTIVE" ? "Đang làm" : "Nghỉ việc"}</Badge> },
+   ];
+-  const chosenSpecialties = draft ? specialtyParts(draft.specialty).map(part => part.toLowerCase()) : [];
+ 
+   return <AdminPage title="Nhân sự" description="Danh sách cố vấn dịch vụ và kỹ thuật viên" demo={false}
+     actions={<>
+       <Link to="/admin/audit-logs?tab=advisors" className={buttonClass({ variant: "outline", className: "max-sm:hidden" })}>Hoạt động cố vấn</Link>
++      <Button icon="tag" onClick={() => setShowCatalog(true)}>Danh mục chuyên môn</Button>
+       <Button variant="primary" icon="plus" onClick={() => open(null)}>Thêm nhân viên</Button>
+     </>}>
+     <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+@@ -121,16 +118,27 @@ export default function Staff() {
+       <StatCard icon="wrench" tone="violet" label="Kỹ thuật viên" value={result?.summary.technicians ?? "—"}/>
+     </div>
+     <Toolbar>
+-      <SearchInput value={search} onChange={setSearch} placeholder="Tìm theo tên, SĐT, email…"/>
+-      <FilterSelect label="Vai trò" value={role} onChange={setRole} options={[{ value: "all", label: "Tất cả" }, { value: "ADVISOR", label: "Cố vấn dịch vụ" }, { value: "TECHNICIAN", label: "Kỹ thuật viên" }]}/>
+-      <FilterSelect label="Trạng thái" value={status} onChange={setStatus} options={[{ value: "all", label: "Tất cả" }, { value: "ACTIVE", label: "Đang làm" }, { value: "INACTIVE", label: "Nghỉ việc" }]}/>
+-      <ClearFilters active={search !== "" || role !== "all" || status !== "all" || !tableSort.isDefault} onClear={() => { setSearch(""); setRole("all"); setStatus("all"); tableSort.reset(); }}/>
++      <SearchInput value={search} onChange={value => { setSearch(value); setPage(1); }} placeholder="Tìm theo tên, SĐT, email…"/>
++      <FilterSelect label="Vai trò" value={role} onChange={value => { setRole(value); if (value === "ADVISOR") { setLevel("all"); setSpecialty("all"); } setPage(1); }} options={[{ value: "all", label: "Tất cả" }, { value: "ADVISOR", label: "Cố vấn dịch vụ" }, { value: "TECHNICIAN", label: "Kỹ thuật viên" }]}/>
++      <FilterSelect label="Trạng thái" value={status} onChange={value => { setStatus(value); setPage(1); }} options={[{ value: "all", label: "Tất cả" }, { value: "ACTIVE", label: "Đang làm" }, { value: "INACTIVE", label: "Nghỉ việc" }]}/>
++      {role !== "ADVISOR" && <>
++        <FilterSelect label="Chuyên môn" value={specialty} onChange={value => { setSpecialty(value); setPage(1); }}
++          options={[{ value: "all", label: "Tất cả" }, ...(catalog.data ?? []).map(item => ({ value: String(item.id), label: item.name + (item.is_active ? "" : " (ngừng)") }))]}/>
++        <FilterSelect label="Tay nghề chung" value={level} onChange={value => { setLevel(value as StaffLevel | "all"); setPage(1); }}
++          options={[{ value: "all", label: "Tất cả" }, ...Object.entries(skillLabels).map(([value, label]) => ({ value, label }))]}/>
++      </>}
++      <ClearFilters active={search !== "" || role !== "all" || status !== "all" || specialty !== "all" || level !== "all" || !tableSort.isDefault}
++        onClear={() => { setSearch(""); setRole("all"); setStatus("all"); setSpecialty("all"); setLevel("all"); tableSort.reset(); setPage(1); }}/>
+     </Toolbar>
+     <DataTable sort={tableSort.sort} onSort={tableSort.toggle} caption="Danh sách nhân viên" columns={columns} rows={pageRows} rowKey={s => s.id}
+-      loading={list.loading} error={list.error || undefined} onRetry={list.reload}
++      loading={searching || list.loading} error={searching ? undefined : list.error || undefined} onRetry={list.reload}
+       actions={s => <>
+         <Dropdown label={`Thao tác khác cho ${s.name}`} items={[
+           { label: "Chỉnh sửa", icon: "edit", onSelect: () => open(s) },
++          ...(s.role === "TECHNICIAN" ? [
++            { label: "Hồ sơ kỹ thuật viên", icon: "wrench" as const, onSelect: () => setProfile(s) },
++            { label: "Lịch làm việc", icon: "calendar" as const, onSelect: () => setSchedule(s) },
++          ] : []),
+           { label: s.status === "ACTIVE" ? "Chuyển sang nghỉ việc" : "Cho đi làm lại", icon: s.status === "ACTIVE" ? "lock" : "refresh", onSelect: () => { void toggleStatus(s); } },
+         ]}/>
+       </>}
+@@ -145,18 +153,6 @@ export default function Staff() {
+         <Field label="Vai trò" required error={fieldErrors.errors.role}><Select value={draft.role} onChange={e => setField({ role: e.target.value as StaffRole })}>
+           <option value="ADVISOR">Cố vấn dịch vụ</option><option value="TECHNICIAN">Kỹ thuật viên</option>
+         </Select></Field>
+-        {draft.role === "TECHNICIAN" && <div className="sm:col-span-2">
+-          <Field label="Chuyên môn" optional error={fieldErrors.errors.specialty} hint="Nhập tay hoặc bấm tag bên dưới. Nhiều chuyên môn cách nhau bằng dấu phẩy.">
+-            <Input value={draft.specialty} maxLength={SPECIALTY_MAX} placeholder="VD: Động cơ, Hộp số" onChange={e => setField({ specialty: e.target.value })}/>
+-          </Field>
+-          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Tag chuyên môn">
+-            {SPECIALTY_TAGS.map(tag => {
+-              const on = chosenSpecialties.includes(tag.toLowerCase());
+-              return <button key={tag} type="button" aria-pressed={on} onClick={() => toggleSpecialty(tag)}
+-                className={`inline-flex min-h-8 cursor-pointer items-center rounded-full border px-3 text-caption font-medium transition-colors ${on ? "border-cs-accent bg-cs-soft text-cs-accent-text" : "border-cs-border bg-cs-surface text-cs-text-2 hover:bg-cs-hover hover:text-cs-text"}`}>{tag}</button>;
+-            })}
+-          </div>
+-        </div>}
+         <div className="flex items-center gap-3 sm:col-span-2">
+           <Toggle checked={draft.status === "ACTIVE"} onChange={v => setDraft({ ...draft, status: v ? "ACTIVE" : "INACTIVE" })} label="Đang làm"/>
+           <span className="text-small text-cs-text">{draft.status === "ACTIVE" ? "Đang làm" : "Nghỉ việc (tài khoản tạm ngừng)"}</span>
+@@ -168,5 +164,8 @@ export default function Staff() {
+         <ToastError message={formError}/>
+       </div>}
+     </Modal>
++    {showCatalog && <SpecialtyCatalogModal onClose={() => setShowCatalog(false)} onSaved={() => { catalog.reload(); list.reload(); }}/>}
++    {profile && <TechnicianProfileModal id={profile.id} onClose={() => setProfile(null)} onSaved={list.reload}/>}
++    {schedule && <TechnicianScheduleModal id={schedule.id} name={schedule.name} onClose={() => setSchedule(null)}/>}
+   </AdminPage>;
+ }
+diff --git a/frontend/src/pages/admin/TechnicianSpecialties.tsx b/frontend/src/pages/admin/TechnicianSpecialties.tsx
+new file mode 100644
+index 0000000..e3f70d8
+--- /dev/null
++++ b/frontend/src/pages/admin/TechnicianSpecialties.tsx
+@@ -0,0 +1,263 @@
++import { useRef, useState, type ReactNode } from "react";
++import { Button, EmptyState, ErrorState, Field, Input, LoadingState, Modal, Select, Switch, Textarea } from "../../components/ui";
++import { useAppFeedback } from "../../components/ui/feedbackContext";
++import { ApiClientError } from "../../services/api";
++import { errorMessage, type StaffLevel } from "../../services/adminApi";
++import { adminTechnicianApi, skillLabels, useTechnicianQuery, type ScheduleDay, type ScheduleMode, type ServiceRequirements, type Specialty, type TechnicianProfile } from "../../services/adminTechnicianApi";
++import { PaneSection } from "./kit/AdminKit";
++
++
++function useSaveGate() {
++  const active = useRef(false);
++  const [saving, setSaving] = useState(false);
++  return {
++    saving,
++    begin: () => {
++      if (active.current) return false;
++      active.current = true;
++      setSaving(true);
++      return true;
++    },
++    end: () => { active.current = false; setSaving(false); },
++  };
++}
++
++function LevelSelect({ value, inherited, onChange }: { value: StaffLevel | ""; inherited?: boolean; onChange: (value: StaffLevel | "") => void }) {
++  return <Select value={value} onChange={event => onChange(event.target.value as StaffLevel | "")}>
++    {inherited && <option value="">Dùng cấp độ chung</option>}
++    {Object.entries(skillLabels).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
++  </Select>;
++}
++
++function SpecialtyRows({ catalog, selected, add, remove, children }: {
++  catalog: Specialty[]; selected: Specialty[]; add: (item: Specialty) => void;
++  remove: (id: number) => void; children: (id: number) => ReactNode;
++}) {
++  const available = catalog.filter(item => item.is_active && !selected.some(current => current.id === item.id));
++  return <div className="space-y-3">
++    {selected.length === 0 && <EmptyState compact title="Chưa chọn chuyên môn"/>}
++    {selected.map(item => <div key={item.id} className="grid items-end gap-2 rounded-control border border-cs-border p-3 sm:grid-cols-[1fr_1fr_auto]">
++      <span className="self-center text-small font-semibold">{item.name}{!item.is_active && <small className="block text-cs-muted">Đã ngừng sử dụng</small>}</span>
++      {children(item.id)}
++      <Button size="sm" aria-label={"Bỏ " + item.name} onClick={() => remove(item.id)}>Bỏ</Button>
++    </div>)}
++    <Field label="Thêm chuyên môn"><Select value="" disabled={available.length === 0} onChange={event => {
++      const item = available.find(option => option.id === Number(event.target.value));
++      if (item) add(item);
++    }}>
++      <option value="">{available.length ? "Chọn từ danh mục" : "Không còn chuyên môn đang dùng"}</option>
++      {available.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
++    </Select></Field>
++  </div>;
++}
++
++export function SpecialtyCatalogModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
++  const list = useTechnicianQuery("specialty-catalog-editor", adminTechnicianApi.specialties);
++  const [draft, setDraft] = useState<{ id: number | null; name: string; is_active: boolean }>({ id: null, name: "", is_active: true });
++  const { saving, begin, end } = useSaveGate();
++  const [error, setError] = useState("");
++  const { notify } = useAppFeedback();
++  const save = async () => {
++    if (!begin()) return;
++    setError("");
++    try {
++      await adminTechnicianApi.saveSpecialty(draft.id, { name: draft.name.trim(), is_active: draft.is_active });
++      setDraft({ id: null, name: "", is_active: true });
++      list.reload(); onSaved(); notify("Đã lưu chuyên môn.", "success");
++    } catch (reason) { setError(errorMessage(reason)); }
++    finally { end(); }
++  };
++
++  return <Modal open onClose={onClose} dismissible={!saving} title="Danh mục chuyên môn">
++    {list.error ? <ErrorState compact description={list.error} onRetry={list.reload}/> : list.loading ? <LoadingState compact/> :
++      <ul className="mb-4 space-y-2">{list.data?.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-cs-border pb-2">
++        <span>{item.name} <small className="text-cs-muted">{item.is_active ? "Đang dùng" : "Đã ngừng"}</small></span>
++        <Button size="sm" disabled={saving} onClick={() => { setDraft(item); setError(""); }}>Sửa</Button>
++      </li>)}</ul>}
++    <fieldset disabled={saving} className="grid gap-3 sm:grid-cols-2">
++      <Field label={draft.id === null ? "Tên chuyên môn mới" : "Tên chuyên môn"} required><Input maxLength={100} value={draft.name}
++        onChange={event => setDraft({ ...draft, name: event.target.value })}/></Field>
++      <Field label="Trạng thái"><Select value={draft.is_active ? "active" : "inactive"} onChange={event => setDraft({ ...draft, is_active: event.target.value === "active" })}>
++        <option value="active">Đang dùng</option><option value="inactive">Ngừng sử dụng</option>
++      </Select></Field>
++    </fieldset>
++    {error && <ErrorState compact description={error}/>}
++    <div className="mt-4 flex flex-wrap gap-2">
++      <Button variant="primary" loading={saving} disabled={!draft.name.trim()} onClick={() => void save()}>Lưu chuyên môn</Button>
++      {draft.id !== null && <Button disabled={saving} onClick={() => setDraft({ id: null, name: "", is_active: true })}>Thêm mục khác</Button>}
++    </div>
++  </Modal>;
++}
++
++export function TechnicianProfileModal({ id, onClose, onSaved }: { id: number; onClose: () => void; onSaved: () => void }) {
++  const gate = useSaveGate();
++  const profile = useTechnicianQuery("technician-profile:" + id, signal => adminTechnicianApi.profile(id, signal));
++  const catalog = useTechnicianQuery("specialty-catalog", adminTechnicianApi.specialties);
++  const failed = profile.error || catalog.error;
++  return <Modal open onClose={onClose} dismissible={!gate.saving} title={profile.data?.name ? "Hồ sơ · " + profile.data.name : "Hồ sơ kỹ thuật viên"}>
++    {failed ? <ErrorState description={failed} onRetry={() => { profile.reload(); catalog.reload(); }}/>
++      : profile.data && catalog.data ? <ProfileForm profile={profile.data} catalog={catalog.data} onSaved={onSaved} onReload={profile.reload} gate={gate}/> : <LoadingState compact/>}
++  </Modal>;
++}
++
++function ProfileForm({ profile, catalog, onSaved, onReload, gate }: { profile: TechnicianProfile; catalog: Specialty[]; onSaved: () => void; onReload: () => void; gate: ReturnType<typeof useSaveGate> }) {
++  const [draft, setDraft] = useState(profile);
++  const { saving, begin, end } = gate;
++  const [error, setError] = useState("");
++  const [conflict, setConflict] = useState(false);
++  const { notify } = useAppFeedback();
++  const save = async () => {
++    if (!begin()) return;
++    setError("");
++    try {
++      const data = await adminTechnicianApi.saveProfile(profile.employee_id, {
++        level: draft.level, experience_years: draft.experience_years,
++        is_available: draft.is_available, revision: draft.revision,
++        specialties: draft.specialties.map(({ id, level }) => ({ id, level })),
++      });
++      setDraft(data); onSaved(); notify("Đã lưu hồ sơ kỹ thuật viên.", "success");
++    } catch (reason) {
++      setConflict(reason instanceof ApiClientError && reason.status === 409);
++      setError(errorMessage(reason));
++    }
++    finally { end(); }
++  };
++
++  return <fieldset disabled={saving}>
++    <p className="mb-3 text-small text-cs-muted">Tài khoản · {draft.account_status === "ACTIVE" ? "Hoạt động" : "Chưa hoạt động"}. Xem giờ làm trong lịch làm việc.</p>
++    <div className="mb-4 flex items-center gap-3">
++      <Switch label="Sẵn sàng nhận việc" checked={draft.is_available} onChange={is_available => setDraft({ ...draft, is_available })}/>
++      <span className="text-small">Sẵn sàng nhận việc</span>
++    </div>
++    <PaneSection title="Tay nghề và kinh nghiệm">
++      <div className="grid gap-3 sm:grid-cols-2">
++        <Field label="Cấp độ chung"><LevelSelect value={draft.level} onChange={level => { if (level) setDraft({ ...draft, level }); }}/></Field>
++        <Field label="Số năm kinh nghiệm" optional><Input type="number" min={0} max={80} step={1} value={draft.experience_years ?? ""}
++          onChange={event => setDraft({ ...draft, experience_years: event.target.value === "" ? null : event.target.valueAsNumber })}/></Field>
++      </div>
++    </PaneSection>
++    <PaneSection title="Chuyên môn chuẩn hóa">
++      {draft.legacy_specialty && <p className="mb-3 text-small text-cs-muted">Chuyên môn cũ · {draft.legacy_specialty}. Đối chiếu trước khi chọn mục trong danh mục.</p>}
++      <SpecialtyRows catalog={catalog} selected={draft.specialties} add={item => setDraft({ ...draft, specialties: [...draft.specialties, { ...item, level: null, effective_level: draft.level }] })}
++        remove={id => setDraft({ ...draft, specialties: draft.specialties.filter(item => item.id !== id) })}>
++        {id => <Field label="Cấp độ chuyên môn"><LevelSelect inherited value={draft.specialties.find(item => item.id === id)?.level ?? ""}
++          onChange={level => setDraft({ ...draft, specialties: draft.specialties.map(item => item.id === id ? { ...item, level: level || null } : item) })}/></Field>}
++      </SpecialtyRows>
++    </PaneSection>
++    {error && <ErrorState compact description={error} onRetry={conflict ? onReload : undefined}/>}
++    <Button variant="primary" loading={saving} disabled={conflict} onClick={() => void save()}>Lưu hồ sơ</Button>
++  </fieldset>;
++}
++
++export function ServiceRequirementsModal({ id, name, onClose }: { id: number; name: string; onClose: () => void }) {
++  const gate = useSaveGate();
++  const request = useTechnicianQuery("specialty-requirements:" + id, signal => adminTechnicianApi.requirements(id, signal));
++  const catalog = useTechnicianQuery("specialty-catalog", adminTechnicianApi.specialties);
++  const failed = request.error || catalog.error;
++  return <Modal open onClose={onClose} dismissible={!gate.saving} title={"Yêu cầu chuyên môn · " + name}>
++    {failed ? <ErrorState description={failed} onRetry={() => { request.reload(); catalog.reload(); }}/>
++      : request.data && catalog.data ? <RequirementsForm id={id} initial={request.data} catalog={catalog.data} onClose={onClose} onReload={request.reload} gate={gate}/> : <LoadingState compact/>}
++  </Modal>;
++}
++
++function RequirementsForm({ id, initial, catalog, onClose, onReload, gate }: { id: number; initial: ServiceRequirements; catalog: Specialty[]; onClose: () => void; onReload: () => void; gate: ReturnType<typeof useSaveGate> }) {
++  const [mode, setMode] = useState(initial.configured ? initial.requirements.length ? "required" : "none" : "unset");
++  const [items, setItems] = useState(initial.requirements);
++  const { saving, begin, end } = gate;
++  const [error, setError] = useState("");
++  const [conflict, setConflict] = useState(false);
++  const { notify } = useAppFeedback();
++  const save = async () => {
++    if (!begin()) return;
++    setError("");
++    try {
++      await adminTechnicianApi.saveRequirements(id, {
++        configured: mode !== "unset", revision: initial.revision,
++        requirements: mode === "required" ? items.map(({ id, minimum_level }) => ({ id, minimum_level })) : [],
++      });
++      notify("Đã lưu yêu cầu chuyên môn.", "success"); onClose();
++    } catch (reason) {
++      setConflict(reason instanceof ApiClientError && reason.status === 409);
++      setError(errorMessage(reason));
++    }
++    finally { end(); }
++  };
++  return <fieldset disabled={saving} className="space-y-4">
++    <Field label="Yêu cầu chuyên môn"><Select value={mode} onChange={event => setMode(event.target.value)}>
++      <option value="unset">Chưa cấu hình</option><option value="none">Không yêu cầu chuyên môn</option><option value="required">Có yêu cầu chuyên môn</option>
++    </Select></Field>
++    {mode === "required" && <SpecialtyRows catalog={catalog} selected={items}
++      add={item => setItems([...items, { ...item, minimum_level: "JUNIOR" }])} remove={id => setItems(items.filter(item => item.id !== id))}>
++      {id => <Field label="Cấp độ tối thiểu"><LevelSelect value={items.find(item => item.id === id)?.minimum_level ?? "JUNIOR"}
++        onChange={level => { if (level) setItems(items.map(item => item.id === id ? { ...item, minimum_level: level } : item)); }}/></Field>}
++    </SpecialtyRows>}
++    {error && <ErrorState compact description={error} onRetry={conflict ? onReload : undefined}/>}
++    <Button variant="primary" loading={saving} disabled={conflict || (mode === "required" && !items.length)} onClick={() => void save()}>Lưu yêu cầu</Button>
++  </fieldset>;
++}
++
++const todayInGarage = () => new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
++const shiftDate = (date: string, days: number) => {
++  const value = new Date(date + "T00:00:00Z");
++  value.setUTCDate(value.getUTCDate() + days);
++  return value.toISOString().slice(0, 10);
++};
++const shortDate = (date: string) => date.split("-").reverse().join("/");
++
++export function TechnicianScheduleModal({ id, name, onClose }: { id: number; name: string; onClose: () => void }) {
++  const [from, setFrom] = useState(todayInGarage);
++  const [draft, setDraft] = useState<ScheduleDay | null>(null);
++  const { saving, begin, end } = useSaveGate();
++  const [error, setError] = useState("");
++  const [conflict, setConflict] = useState(false);
++  const { notify } = useAppFeedback();
++  const to = shiftDate(from, 6);
++  const request = useTechnicianQuery("technician-schedule:" + id + ":" + from, signal => adminTechnicianApi.schedule(id, from, to, signal));
++  const move = (days: number) => { setFrom(shiftDate(from, days)); setDraft(null); setError(""); setConflict(false); };
++  const save = async () => {
++    if (!draft) return;
++    if (!begin()) return;
++    setError("");
++    try {
++      await adminTechnicianApi.saveDay(id, {
++        date: draft.date, mode: draft.mode, note: draft.note, revision: draft.revision,
++        shift_start: draft.mode === "SHIFT" ? draft.shift_start : null,
++        shift_end: draft.mode === "SHIFT" ? draft.shift_end : null,
++      });
++      setDraft(null); request.reload(); notify("Đã lưu lịch làm việc.", "success");
++    } catch (reason) {
++      setConflict(reason instanceof ApiClientError && reason.status === 409);
++      setError(errorMessage(reason));
++    }
++    finally { end(); }
++  };
++  return <Modal open title={"Lịch làm việc · " + name} onClose={onClose} dismissible={!saving}>
++    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
++      <Button size="sm" disabled={saving} onClick={() => move(-7)}>7 ngày trước</Button>
++      <span className="text-small">{shortDate(from)} – {shortDate(to)}</span>
++      <Button size="sm" disabled={saving} onClick={() => move(7)}>7 ngày sau</Button>
++    </div>
++    {request.error ? <ErrorState description={request.error} onRetry={request.reload}/> : request.loading ? <LoadingState compact/> :
++      <ul className="space-y-2">{request.data?.map(day => <li key={day.date} className="flex flex-wrap items-center justify-between gap-2 border-b border-cs-border pb-2">
++        <div><b>{shortDate(day.date)}</b>
++          <p className="text-small text-cs-muted">{day.garage_holiday ? "Gara nghỉ lễ" : day.garage_start ? "Gara " + day.garage_start + "–" + day.garage_end : "Gara đóng cửa"}
++            {" · "}{day.mode === "OFF" ? "KTV nghỉ" : day.effective_start ? "Ca " + day.effective_start + "–" + day.effective_end : "Không có ca"}</p>
++          {day.holiday_reason && <p className="text-caption text-cs-muted">{day.holiday_reason}</p>}
++        </div>
++        <Button size="sm" disabled={saving} onClick={() => { setDraft(day); setError(""); setConflict(false); }}>Sửa ca</Button>
++      </li>)}</ul>}
++    {draft && <fieldset disabled={saving} className="mt-4 grid gap-3 rounded-control border border-cs-border p-3">
++      <Field label={"Lịch ngày " + shortDate(draft.date)}><Select value={draft.mode} onChange={event => setDraft({ ...draft, mode: event.target.value as ScheduleMode })}>
++        <option value="DEFAULT">Theo giờ gara</option><option value="SHIFT" disabled={!draft.garage_start}>Ca riêng</option><option value="OFF">Nghỉ</option>
++      </Select></Field>
++      {draft.mode === "SHIFT" && <div className="grid gap-3 sm:grid-cols-2">
++        <Field label="Bắt đầu"><Input type="time" value={draft.shift_start ?? ""} onChange={event => setDraft({ ...draft, shift_start: event.target.value })}/></Field>
++        <Field label="Kết thúc"><Input type="time" value={draft.shift_end ?? ""} onChange={event => setDraft({ ...draft, shift_end: event.target.value })}/></Field>
++      </div>}
++      <Field label="Ghi chú" optional><Textarea value={draft.note ?? ""} maxLength={255} onChange={event => setDraft({ ...draft, note: event.target.value })}/></Field>
++      {error && <ErrorState compact description={error} onRetry={conflict ? () => { setDraft(null); setConflict(false); setError(""); request.reload(); } : undefined}/>}
++      <div className="flex flex-wrap gap-2"><Button disabled={saving} onClick={() => setDraft(null)}>Hủy</Button>
++        <Button variant="primary" loading={saving} disabled={conflict} onClick={() => void save()}>Lưu ngày</Button></div>
++    </fieldset>}
++  </Modal>;
++}
+diff --git a/frontend/src/services/adminApi.ts b/frontend/src/services/adminApi.ts
+index 17e10cf..7c2fd19 100644
+--- a/frontend/src/services/adminApi.ts
++++ b/frontend/src/services/adminApi.ts
+@@ -135,7 +135,9 @@ export type StaffRole = "ADVISOR" | "TECHNICIAN";
+ export type StaffLevel = "JUNIOR" | "SENIOR" | "EXPERT";
+ export type AdminStaff = {
+   id: number; account_id: number; name: string; email: string | null; phone: string | null; role: StaffRole;
+-  specialty: string | null; level: StaffLevel | null; status: "ACTIVE" | "INACTIVE"; joined_at: string | null;
++  specialty: string | null; level: StaffLevel | null;
++  experience_years: number | null; specialties: Array<{ id: number; name: string; is_active: boolean }>;
++  status: "ACTIVE" | "INACTIVE"; joined_at: string | null;
+ };
+ export type StaffPayload = { name: string; email: string; phone: string; role: StaffRole; specialty?: string | null; level?: StaffLevel | null; status?: "ACTIVE" | "INACTIVE"; send_invite?: boolean };
+ 
+diff --git a/frontend/src/services/adminTechnicianApi.ts b/frontend/src/services/adminTechnicianApi.ts
+new file mode 100644
+index 0000000..e2eb2fd
+--- /dev/null
++++ b/frontend/src/services/adminTechnicianApi.ts
+@@ -0,0 +1,84 @@
++import { useEffect, useEffectEvent, useState } from "react";
++import { fetchApi } from "./api";
++import { errorMessage, query, type StaffLevel } from "./adminApi";
++import { LIVE_EVENT } from "./liveSync";
++
++export type Specialty = { id: number; name: string; is_active: boolean };
++export type TechnicianProfile = {
++  employee_id: number; name: string; level: StaffLevel; experience_years: number | null; legacy_specialty: string | null;
++  account_status: string | null; employee_status: string; is_available: boolean; revision: string;
++  specialties: Array<Specialty & { level: StaffLevel | null; effective_level: StaffLevel }>;
++};
++export type ServiceRequirements = {
++  configured: boolean;
++  revision: string;
++  requirements: Array<Specialty & { minimum_level: StaffLevel }>;
++};
++export type ScheduleMode = "DEFAULT" | "SHIFT" | "OFF";
++export type ScheduleDay = {
++  date: string; garage_start: string | null; garage_end: string | null; garage_holiday: boolean;
++  holiday_reason: string | null; mode: ScheduleMode; shift_start: string | null; shift_end: string | null;
++  effective_start: string | null; effective_end: string | null; note: string | null; revision: string;
++};
++export const skillLabels: Record<StaffLevel, string> = { JUNIOR: "Cơ bản", SENIOR: "Thành thạo", EXPERT: "Chuyên gia" };
++
++function save<T>(path: string, method: "POST" | "PATCH" | "PUT", body: object) {
++  return fetchApi<{ data: T }>(path, { method, body: JSON.stringify(body) }).then(result => result.data);
++}
++
++/** Keep editor snapshots stable until an explicit reload and ignore retired requests. */
++export function useTechnicianQuery<T>(key: string, load: (signal: AbortSignal) => Promise<T>, refreshOnLive = false) {
++  const request = useEffectEvent(load);
++  const [attempt, setAttempt] = useState(0);
++  const [result, setResult] = useState<{ key: string; attempt: number; data: T | null; error: string } | null>(null);
++
++  useEffect(() => {
++    let active: AbortController | undefined;
++    const refresh = () => {
++      active?.abort();
++      const controller = new AbortController();
++      active = controller;
++      void request(controller.signal).then(data => {
++        if (!controller.signal.aborted) setResult({ key, attempt, data, error: "" });
++      }).catch((error: unknown) => {
++        if (!controller.signal.aborted) setResult({ key, attempt, data: null, error: errorMessage(error) });
++      });
++    };
++    refresh();
++    const onLive = () => {
++      if (document.visibilityState === "visible") refresh();
++    };
++    if (refreshOnLive) window.addEventListener(LIVE_EVENT, onLive);
++    return () => {
++      active?.abort();
++      window.removeEventListener(LIVE_EVENT, onLive);
++    };
++  }, [key, attempt, refreshOnLive]);
++
++  const current = result?.key === key && result.attempt === attempt ? result : null;
++  return {
++    data: current?.data ?? null,
++    error: current?.error ?? "",
++    loading: current === null,
++    reload: () => setAttempt(value => value + 1),
++  };
++}
++
++const profilePath = (id: number) => "/admin/staff/" + id + "/technician-profile";
++const schedulePath = (id: number) => "/admin/staff/" + id + "/schedule";
++const servicePath = (id: number) => "/admin/services/" + id + "/specialty-requirements";
++
++export const adminTechnicianApi = {
++  specialties: (signal: AbortSignal) => fetchApi<{ data: Specialty[] }>("/admin/specialties", { signal }).then(result => result.data),
++  saveSpecialty: (id: number | null, body: Pick<Specialty, "name" | "is_active">) =>
++    save<Specialty>(id === null ? "/admin/specialties" : "/admin/specialties/" + id, id === null ? "POST" : "PATCH", body),
++  profile: (id: number, signal: AbortSignal) => fetchApi<{ data: TechnicianProfile }>(profilePath(id), { signal }).then(result => result.data),
++  saveProfile: (id: number, body: Pick<TechnicianProfile, "level" | "experience_years" | "is_available" | "revision"> & { specialties: Array<{ id: number; level: StaffLevel | null }> }) =>
++    save<TechnicianProfile>(profilePath(id), "PUT", body),
++  schedule: (id: number, from: string, to: string, signal: AbortSignal) =>
++    fetchApi<{ data: ScheduleDay[] }>(schedulePath(id) + query({ from, to }), { signal }).then(result => result.data),
++  saveDay: (id: number, body: Pick<ScheduleDay, "date" | "mode" | "shift_start" | "shift_end" | "note" | "revision">) => save<ScheduleDay>(schedulePath(id), "PUT", body),
++  requirements: (id: number, signal: AbortSignal) => fetchApi<{ data: ServiceRequirements }>(servicePath(id), { signal }).then(result => result.data),
++  saveRequirements: (id: number, body: { configured: boolean; revision: string; requirements: Array<{ id: number; minimum_level: StaffLevel }> }) =>
++    save<ServiceRequirements>(servicePath(id), "PUT", body),
++};

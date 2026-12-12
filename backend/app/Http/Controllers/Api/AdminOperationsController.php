@@ -65,6 +65,8 @@ class AdminOperationsController extends Controller
         'PICKUP_AUTHORIZATION_CREATED' => ['CREATE', 'Khách uỷ quyền nhận xe'],
         'VNPAY_OVERPAID' => ['STATUS', 'Thanh toán VNPAY vượt số tiền còn lại'],
         'customer.email_sent' => ['UPDATE', 'Gửi email cho khách hàng'],
+        'account.password_reset_otp_sent' => ['CREATE', 'Gửi OTP đặt mật khẩu ban đầu'],
+        'account.password_reset_otp_resent' => ['UPDATE', 'Gửi lại OTP đặt lại mật khẩu'],
     ];
 
     /* ----------------------------------------------------- Phiếu sửa chữa */
@@ -124,6 +126,8 @@ class AdminOperationsController extends Controller
 
         return response()->json(['data' => $this->orderRow($repairOrder) + [
             'items' => $repairOrder->workItems->map(fn (WorkItem $w) => [
+                'id' => $w->id,
+                'standard_minutes' => $w->standard_minutes,
                 'name' => $w->description ?: $w->service?->name,
                 'status' => $w->status,
                 'service_status' => $w->service?->status,

@@ -180,15 +180,6 @@ html[data-theme="dark"] .v3ref-header .v3ref-login:hover { background: #c81627; 
 .v3ref .v3ref-section-head h2 { font-size: 27px; letter-spacing: -.035em; }
 .v3ref-section-head a { font-size: 12px; font-weight: 700; }
 .v3ref-small-service strong { font-size: 12.5px; font-weight: 700; min-height: 55px; }
-.v3ref-promo h2 { font-style: normal; font-weight: 800; line-height: 1.2; }
-.v3ref-promo h2 i { font-style: normal; }
-.v3ref-promo h2 i { color: #ffd95f; }
-.v3ref-promo-slider { padding: 25px 70px 34px; }
-.v3ref-promo-copy { position: relative; z-index: 2; animation: v3refPromoIn .45s ease both; }
-.v3ref-promo.v3ref-promo-slider { justify-content: flex-start; background: #b50719; }
-.v3ref-promo.v3ref-promo-slider img { display: block; position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; object-fit: cover; object-position: right center; border-radius: 0; mix-blend-mode: normal; opacity: 1; animation: v3refPromoFade .6s ease both; }
-.v3ref-promo-slider::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
-  background: linear-gradient(90deg, #b50719 0%, #b50719 30%, rgb(181 7 25 / 85%) 45%, rgb(181 7 25 / 35%) 68%, rgb(181 7 25 / 0%) 88%); }
 /* Trang chủ — quy trình 7 bước. */
 .v3ref-home .v3ref-steps { grid-template-columns: repeat(7, minmax(0,1fr)); gap: 14px; align-items: start; }
 .v3ref-home .v3ref-step strong { line-height: 1.35; }
@@ -399,7 +390,7 @@ html[data-theme="dark"] .v3ref-shell .v3ref-sv-clear { background: var(--cs-soft
 .v3ref-rv-track>.v3ref-rv-card { flex: 0 0 calc((100% - (var(--rv-per, 3) - 1) * var(--rv-gap)) / var(--rv-per, 3)); min-width: 0; }
 @media (prefers-reduced-motion: reduce) { .v3ref-rv-track { transition: none; } }
 .v3ref-rv-card { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 24px 26px 20px; border-radius: 20px; background: #fff;
-  border: 2px solid transparent; box-shadow: 0 10px 30px #c915261a; transition: border-color .2s, box-shadow .2s, transform .2s; animation: v3refPromoFade .4s ease both; }
+  border: 2px solid transparent; box-shadow: 0 10px 30px #c915261a; transition: border-color .2s, box-shadow .2s, transform .2s; animation: v3refFadeIn .4s ease both; }
 .v3ref-rv-card-top { display: flex; justify-content: space-between; align-items: center; }
 .v3ref-rv-quote { font-size: 56px; font-weight: 900; line-height: .6; height: 26px; color: #f0727f; font-family: Georgia, serif; }
 .v3ref-rv-title { align-self: flex-start; margin: 0; padding: 6px 16px; border-radius: 12px; background: #fde8eb; color: #c10d22; font-size: 19px; font-weight: 800; letter-spacing: -.02em; }
@@ -443,15 +434,7 @@ html[data-theme="dark"] .v3ref-shell .v3ref-sv-clear { background: var(--cs-soft
 .v3ref-feature3-book:hover span { transform: translateX(4px); }
 @media (max-width:1000px) { .v3ref-feature3-grid { grid-template-columns: 1fr; max-width: 520px; margin: 0 auto; row-gap: 90px; } }
 @media (max-width:650px) { .v3ref-feature3-card { padding: 80px 20px 22px; } .v3ref-feature3-img { width: 118px; height: 118px; top: -56px; left: 20px; } .v3ref-feature3-card h3 { font-size: 21px; } }
-@keyframes v3refPromoFade { from { opacity: 0; } to { opacity: 1; } }
-.v3ref-promo-prev, .v3ref-promo-next { position: absolute; z-index: 5; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; border: 0; border-radius: 50%; background: #fff3; color: #fff; font-size: 24px; line-height: 1; display: grid; place-items: center; cursor: pointer; transition: background .15s; }
-.v3ref-promo-prev:hover, .v3ref-promo-next:hover { background: #fff5; }
-.v3ref-promo-prev { left: 14px; } .v3ref-promo-next { right: 14px; }
-.v3ref-promo>.v3ref-promo-dots { position: absolute; z-index: 5; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 5px 9px; border-radius: 30px; background: #0003; }
-.v3ref-promo-dots button { display: block; flex: none; height: 9px; width: 9px; min-height: 0; border: 0; border-radius: 30px; background: #fff8; cursor: pointer; padding: 0; transition: width .25s, background .25s; }
-.v3ref-promo-dots button:hover { background: #fffc; }
-.v3ref-promo-dots button.active { width: 26px; background: #fff; }
-@keyframes v3refPromoIn { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+@keyframes v3refFadeIn { from { opacity: 0; } to { opacity: 1; } }
 .v3ref-step strong { font-size: 11.5px; font-weight: 650; }
 .v3ref-benefits strong { font-size: 12px; font-weight: 700; }
 .v3ref-trust h3 { font-weight: 750; }
@@ -710,12 +693,8 @@ html[data-theme="dark"] .v3ref-shell .v3ref-featurebar-icon { background: var(--
   .v3ref-card-body h3 { font-size: 15px; }
   .v3ref-small-service strong { font-size: 11.5px; }
   .v3ref-car-actions a { font-size: 11px; }
-  .v3ref-promo-slider { padding: 20px 18px 36px; }
-  .v3ref-promo-prev, .v3ref-promo-next { display: none; }
-  .v3ref-promo-slider::after { background: linear-gradient(90deg, rgb(181 7 25 / 95%) 0%, rgb(181 7 25 / 80%) 60%, rgb(181 7 25 / 45%) 100%); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .v3ref-promo-copy, .v3ref-promo.v3ref-promo-slider img { animation: none; }
   .v3ref :is(a,button), .v3ref-header :is(a,button), .cs-workspace :is(a,button) { transition: none !important; transform: none !important; }
 }
 

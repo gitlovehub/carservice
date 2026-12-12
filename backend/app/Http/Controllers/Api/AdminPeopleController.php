@@ -222,12 +222,20 @@ class AdminPeopleController extends Controller
             'search' => ['nullable', 'string', 'max:100'],
             'role' => ['nullable', Rule::in(self::STAFF_ROLES)],
             'status' => ['nullable', Rule::in(['ACTIVE', 'INACTIVE'])],
+            'specialty_id' => ['nullable', 'integer', 'min:1', 'exists:specialties,id'],
+            'level' => ['nullable', Rule::in(TechnicianProfile::LEVELS)],
         ]);
 
         $rows = Employee::query()
-            ->with(['account:id,email,role,status', 'technicianProfile'])
+            ->with(['account:id,email,role,status', 'technicianProfile.specialties'])
             ->whereHas('account', fn (Builder $a) => $a->whereIn('role', $filters['role'] ?? null ? [$filters['role']] : self::STAFF_ROLES))
             ->when($filters['status'] ?? null, fn (Builder $q, string $s) => $q->where('status', $s))
+            ->when(isset($filters['specialty_id']) || isset($filters['level']), fn (Builder $q) => $q
+                ->whereHas('account', fn (Builder $account) => $account->where('role', Account::ROLE_TECHNICIAN)))
+            ->when($filters['specialty_id'] ?? null, fn (Builder $q, int $id) => $q
+                ->whereHas('technicianProfile.specialties', fn (Builder $specialties) => $specialties->whereKey($id)))
+            ->when($filters['level'] ?? null, fn (Builder $q, string $level) => $q
+                ->whereHas('technicianProfile', fn (Builder $profile) => $profile->where('level', $level)))
             ->when($this->term($filters), fn (Builder $q, string $like) => $q->where(fn (Builder $q) => $q
                 ->where('full_name', 'like', $like)->orWhere('phone', 'like', $like)
                 ->orWhereHas('account', fn (Builder $a) => $a->where('email', 'like', $like))))
@@ -256,7 +264,7 @@ class AdminPeopleController extends Controller
     public function storeStaff(Request $request): JsonResponse
     {
         $data = $this->validateStaff($request);
-        $employee = $this->createStaffAccount($data, $data['role']);
+        $employee = $this->createStaffAccount($data, $data['role'], $request);
 
         return response()->json(['message' => 'Đã thêm nhân viên.', 'data' => $this->staffRow($employee)], 201);
     }
@@ -276,17 +284,28 @@ class AdminPeopleController extends Controller
                 $this->setAccountStatus($employee->account, $data['status'] === 'ACTIVE' ? Account::STATUS_ACTIVE : Account::STATUS_INACTIVE);
             }
             if ($data['role'] === Account::ROLE_TECHNICIAN) {
-                TechnicianProfile::query()->updateOrCreate(['employee_id' => $employee->id], [
-                    'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR',
-                    'is_available' => ($data['status'] ?? $employee->status) === 'ACTIVE',
+                $profile = $employee->technicianProfile()->firstOrNew([], [
+                    'is_available' => $employee->status === 'ACTIVE',
                 ]);
+                if (array_key_exists('specialty', $data)) {
+                    $profile->specialty = $data['specialty'];
+                }
+                if (isset($data['level'])) {
+                    $profile->level = $data['level'];
+                }
+                if ($employee->wasChanged('status')) {
+                    $profile->is_available = $employee->status === 'ACTIVE';
+                }
+                if (! $profile->exists || $profile->isDirty()) {
+                    $profile->save();
+                }
             }
         });
         if (mb_strtolower($previousEmail) !== mb_strtolower((string) $employee->account->email)) {
             app(AccountEmailService::class)->staffEmailChanged($employee->account, $previousEmail, $request->user());
         }
 
-        return response()->json(['message' => 'Đã cập nhật nhân viên.', 'data' => $this->staffRow($employee->fresh(['account', 'technicianProfile']))]);
+        return response()->json(['message' => 'Đã cập nhật nhân viên.', 'data' => $this->staffRow($employee->fresh(['account', 'technicianProfile.specialties']))]);
     }
 
     /** @return array<string, mixed> */
@@ -312,7 +331,7 @@ class AdminPeopleController extends Controller
      *
      * @param  array<string, mixed>  $data
      */
-    private function createStaffAccount(array $data, string $role): Employee
+    private function createStaffAccount(array $data, string $role, Request $request): Employee
     {
         $employee = DB::transaction(function () use ($data, $role) {
             $account = Account::query()->create([
@@ -326,17 +345,20 @@ class AdminPeopleController extends Controller
                 'account_id' => $account->id, 'full_name' => $data['name'], 'phone' => $data['phone'] ?? null, 'status' => $data['status'] ?? 'ACTIVE',
             ]);
             if ($role === Account::ROLE_TECHNICIAN) {
-                TechnicianProfile::query()->create(['employee_id' => $employee->id, 'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR', 'is_available' => true]);
+                TechnicianProfile::query()->create(['employee_id' => $employee->id, 'specialty' => $data['specialty'] ?? null, 'level' => $data['level'] ?? 'JUNIOR', 'is_available' => $employee->status === 'ACTIVE']);
             }
 
             return $employee;
         });
 
         if ($data['send_invite'] ?? true) {
-            $this->passwordReset->sendOtp($employee->account);
+            $audit = $this->auditPasswordResetOtpRequest($request, $employee->account, 'account.password_reset_otp_sent');
+            $result = $this->passwordReset->sendOtp($employee->account, true);
+            $audit->new_values = ['result' => $result];
+            $audit->save();
         }
 
-        return $employee->fresh(['account', 'technicianProfile']);
+        return $employee->fresh(['account', 'technicianProfile.specialties']);
     }
 
     /** @return array<string, mixed> */
@@ -351,6 +373,9 @@ class AdminPeopleController extends Controller
             'role' => $e->account?->role,
             'specialty' => $e->technicianProfile?->specialty,
             'level' => $e->technicianProfile?->level,
+            'experience_years' => $e->technicianProfile?->experience_years,
+            'technician_profile_id' => $e->technicianProfile?->id,
+            'specialties' => $e->technicianProfile?->specialties->map->only(['id', 'name', 'is_active']) ?? [],
             'status' => $e->status,
             'joined_at' => $e->created_at?->toIso8601String(),
         ];
@@ -402,7 +427,7 @@ class AdminPeopleController extends Controller
             'send_invite' => ['sometimes', 'boolean'],
         ], ['email.unique' => 'Email đã được dùng cho tài khoản khác.', 'phone.regex' => 'Số điện thoại không hợp lệ.']);
 
-        $employee = $this->createStaffAccount($data, $data['role']);
+        $employee = $this->createStaffAccount($data, $data['role'], $request);
         $account = Account::query()->with(['employee', 'customer'])->findOrFail($employee->account_id);
 
         return response()->json([
@@ -428,13 +453,37 @@ class AdminPeopleController extends Controller
     }
 
     /** POST /api/admin/accounts/{account}/reset-password — gửi email OTP đặt lại mật khẩu. */
-    public function resetPassword(Account $account): JsonResponse
+    public function resetPassword(Request $request, Account $account): JsonResponse
     {
-        $sent = $this->passwordReset->sendOtp($account);
+        $audit = $this->auditPasswordResetOtpRequest($request, $account, 'account.password_reset_otp_resent');
+        $result = $this->passwordReset->sendOtp($account, true);
+        $audit->new_values = ['result' => $result];
+        $audit->save();
 
         return response()->json([
-            'message' => $sent ? "Đã gửi email đặt lại mật khẩu tới {$account->email}." : 'Đã tạo mã đặt lại nhưng gửi email thất bại, vui lòng kiểm tra cấu hình mail.',
-        ], $sent ? 200 : 502);
+            'message' => match ($result) {
+                PasswordResetService::SEND_LOCKED => 'Tài khoản đang bị khóa đặt lại mật khẩu. Vui lòng thử lại sau.',
+                PasswordResetService::SEND_FAILED => 'Không thể tiếp nhận yêu cầu gửi email đặt lại mật khẩu. Vui lòng thử lại sau.',
+                default => 'Đã tiếp nhận yêu cầu gửi email đặt lại mật khẩu.',
+            },
+        ], match ($result) {
+            PasswordResetService::SEND_LOCKED => 423,
+            PasswordResetService::SEND_FAILED => 502,
+            default => 200,
+        });
+    }
+
+    private function auditPasswordResetOtpRequest(Request $request, Account $account, string $action): AuditLog
+    {
+        return AuditLog::query()->create([
+            'account_id' => $request->user()->id,
+            'action' => $action,
+            'auditable_type' => Account::class,
+            'auditable_id' => $account->id,
+            'new_values' => ['result' => 'requested'],
+            'ip_address' => $request->ip(),
+            'user_agent' => substr((string) $request->userAgent(), 0, 1000),
+        ]);
     }
 
     /** @return array<string, mixed> */

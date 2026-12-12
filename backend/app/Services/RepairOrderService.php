@@ -38,6 +38,7 @@ class RepairOrderService
     public function __construct(
         private readonly CustomerNotifier $notifier,
         private readonly PartRequestService $partRequests,
+        private readonly WorkItemAssignmentService $workStaffing,
     ) {}
 
     /*
@@ -732,12 +733,13 @@ class RepairOrderService
     | 8. Theo dõi sửa chữa: work items & phụ tùng thực dùng
     |--------------------------------------------------------------------------
     */
-    public function updateWorkItemStatus(WorkItem $item, string $status): WorkItem
+    public function updateWorkItemStatus(WorkItem $item, string $status, ?Account $actor = null, ?int $expectedLead = null): WorkItem
     {
         if (! in_array($status, [WorkItem::PENDING, WorkItem::IN_PROGRESS, WorkItem::COMPLETED, WorkItem::CANCELLED], true)) {
             throw InvalidStatusTransitionException::because('Trạng thái hạng mục công việc không hợp lệ.');
         }
 
+<<<<<<< HEAD
         // Chỉ cập nhật công việc khi phiếu đang sửa / chờ phụ tùng (giống màn hình cố vấn) — phiếu đã xong, bàn giao, đóng thì khóa.
         $orderStatus = $item->repairOrder()->value('status');
         if (! in_array($orderStatus, [RepairOrder::IN_PROGRESS, RepairOrder::WAITING_FOR_PARTS], true)) {
@@ -755,6 +757,9 @@ class RepairOrderService
         $item->save();
 
         return $item;
+=======
+        return $this->workStaffing->changeWorkStatus($item, $status, $actor, $expectedLead);
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
     }
 
     /**
@@ -887,8 +892,14 @@ class RepairOrderService
             throw InvalidStatusTransitionException::because('Chưa có biên bản trả xe (CHECK_OUT) được chủ xe xác nhận.');
         }
 
-        $ro->close_reason = $reason;
-        $this->transition($ro, RepairOrder::CLOSED, $actor, $note);
+        $ro = DB::transaction(function () use ($ro, $reason, $actor, $note): RepairOrder {
+            $ro = RepairOrder::query()->lockForUpdate()->findOrFail($ro->id);
+            $ro->close_reason = $reason;
+            $this->transition($ro, RepairOrder::CLOSED, $actor, $note);
+            $this->workStaffing->closeOrder($ro, $actor, $note);
+
+            return $ro;
+        }, 3);
         $this->notifier->repairClosed($ro, $note);
 
         return $ro;

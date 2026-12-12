@@ -20,11 +20,17 @@ return Application::configure(basePath: dirname(__DIR__))
     // Realtime (Reverb): xác thực kênh riêng bằng token Sanctum như mọi API → POST /api/broadcasting/auth.
     ->withBroadcasting(__DIR__.'/../routes/channels.php', ['prefix' => 'api', 'middleware' => ['api', 'auth:sanctum']])
     ->withMiddleware(function (Middleware $middleware): void {
+<<<<<<< HEAD
         // Chạy sau reverse proxy (Railway / nginx): tin proxy kết nối trực tiếp để request()->ip() là IP người dùng,
         // nếu không mọi giới hạn số lần thử (đăng nhập, OTP, tra cứu) bị tính chung cho cả hệ thống.
         // TRUSTED_PROXIES = "REMOTE_ADDR" (mặc định: chỉ tin máy kết nối trực tiếp, IP giả client tự chèn bị bỏ qua)
         // hoặc danh sách IP/CIDR cách nhau bởi dấu phẩy khi có nhiều tầng proxy. Không dùng "*" (Laravel tin mọi IP → giả mạo được).
         $middleware->trustProxies(at: array_map('trim', explode(',', (string) env('TRUSTED_PROXIES', 'REMOTE_ADDR'))));
+=======
+        $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->is('api/admin/workforce-history/*')
+            ? null
+            : route('login'));
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
 
         $middleware->validateCsrfTokens(except: [
             'api/*',

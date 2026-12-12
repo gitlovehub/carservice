@@ -68,7 +68,7 @@ export type AdminOrder = {
   advisor: string | null; technician: string | null; received_at: string | null; estimated_ready_at: string | null; estimate: number;
 };
 export type AdminOrderDetail = AdminOrder & {
-  items: Array<{ name: string | null; status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED"; service_status?: string | null; technician: string | null; price: number }>;
+  items: Array<{ id: number; standard_minutes: number | null; name: string | null; status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED"; service_status?: string | null; technician: string | null; price: number }>;
   quotation_items: Array<{ type: "SERVICE" | "PART"; service_status?: string | null; name: string; quantity: number; amount: number; approved: boolean }>;
   timeline: Array<{ at: string | null; status: string; by: string; note: string | null }>;
   /** ADV-01: phụ tùng cố vấn báo thiếu cho phiếu. */
@@ -135,7 +135,10 @@ export type StaffRole = "ADVISOR" | "TECHNICIAN";
 export type StaffLevel = "JUNIOR" | "SENIOR" | "EXPERT";
 export type AdminStaff = {
   id: number; account_id: number; name: string; email: string | null; phone: string | null; role: StaffRole;
-  specialty: string | null; level: StaffLevel | null; status: "ACTIVE" | "INACTIVE"; joined_at: string | null;
+  specialty: string | null; level: StaffLevel | null;
+  technician_profile_id: number | null;
+  experience_years: number | null; specialties: Array<{ id: number; name: string; is_active: boolean }>;
+  status: "ACTIVE" | "INACTIVE"; joined_at: string | null;
 };
 export type StaffPayload = { name: string; email: string; phone: string; role: StaffRole; specialty?: string | null; level?: StaffLevel | null; status?: "ACTIVE" | "INACTIVE"; send_invite?: boolean };
 

@@ -8,6 +8,10 @@ use App\Models\ConfirmationOtp;
 use App\Models\Customer;
 use App\Models\EmailVerificationOtp;
 use App\Models\Notification;
+<<<<<<< HEAD
+=======
+use App\Models\PasswordResetLimit;
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
 use App\Models\PasswordResetOtp;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
@@ -30,6 +34,10 @@ class LiveStamp
     private const IGNORED = [
         ConfirmationOtp::class,
         EmailVerificationOtp::class,
+<<<<<<< HEAD
+=======
+        PasswordResetLimit::class,
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
         PasswordResetOtp::class,
     ];
 
