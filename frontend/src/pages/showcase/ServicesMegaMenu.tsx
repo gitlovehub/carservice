@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState, type FocusEventHandler, type PointerEventHandler, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FocusEventHandler, type PointerEventHandler, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../../components/ui/Icon';
-import { fetchApi } from '../../services/api';
+import { ErrorState } from '../../components/ui/States';
+import { ApiClientError } from '../../services/api';
+import { userErrorMessage } from '../../services/apiError';
+import { loadPublicData } from './publicData';
 import { byPopularity, foldVi, type Service } from './serviceDisplay';
 import { SERVICE_GUIDES } from './serviceGuides';
 
@@ -22,17 +25,33 @@ type Props = {
 /** Mega menu của mục Dịch vụ trên desktop: nhóm lấy từ serviceGuides, tên dịch vụ lấy thật từ API khi mở lần đầu. */
 export default function ServicesMegaMenu({ id, open, panelRef, showBooking, onNavigate, onPointerEnter, onPointerLeave, onBlur }: Props) {
   const [services, setServices] = useState<Service[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const shouldLoad = open && services === null && !failed;
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const controllerRef = useRef<AbortController | null>(null);
+  const shouldLoad = open && services === null && error === null;
+
+  const load = useCallback((force: boolean) => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    loadPublicData<Service[] | { data: Service[] }>('/services', controller.signal, force)
+      .then(r => {
+        if (controller.signal.aborted) return;
+        setServices(Array.isArray(r) ? r : Array.isArray(r?.data) ? r.data : []);
+        setError(null);
+      })
+      .catch(cause => {
+        if (controller.signal.aborted || (cause instanceof ApiClientError && cause.kind === 'canceled')) return;
+        setError(userErrorMessage(cause, 'Không tải được danh sách dịch vụ.'));
+      });
+  }, []);
 
   useEffect(() => {
-    if (!shouldLoad) return;
-    let alive = true;
-    fetchApi<Service[] | { data: Service[] }>('/services')
-      .then(r => { if (alive) setServices(Array.isArray(r) ? r : Array.isArray(r?.data) ? r.data : []); })
-      .catch(() => { if (alive) setFailed(true); });
-    return () => { alive = false; };
-  }, [shouldLoad]);
+    if (!shouldLoad && attempt === 0) return;
+    if (!open || services !== null) return;
+    load(attempt > 0);
+    return () => controllerRef.current?.abort();
+  }, [shouldLoad, attempt, open, services, load]);
 
   const groups = useMemo(() => SERVICE_GUIDES.map(guide => {
     const inGroup = (services ?? []).filter(s => foldVi(s.category) === foldVi(guide.category)).sort(byPopularity);
@@ -40,10 +59,11 @@ export default function ServicesMegaMenu({ id, open, panelRef, showBooking, onNa
   }), [services]);
 
   if (!open) return null;
-  const loading = services === null && !failed;
+  const loading = services === null && error === null;
 
   return <div id={id} ref={panelRef} className="v3ref-mega" aria-label="Nhóm dịch vụ" role="region"
     onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave} onBlur={onBlur}>
+    {error && <div className="px-4 pt-3"><ErrorState compact description={error} onRetry={() => { setError(null); setAttempt(n => n + 1); }}/></div>}
     <div className={`v3ref-mega-inner${showBooking ? ' has-cta' : ''}`}>
       {groups.map(({ guide, total, top }) => {
         const href = `/services/${guide.slug}`;
