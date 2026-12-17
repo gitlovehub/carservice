@@ -1,4 +1,3 @@
-import { useFieldErrors } from "../../components/ui/useFieldErrors";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button, IconButton } from "../../components/ui/Button";
@@ -6,6 +5,7 @@ import { Icon, type IconName } from "../../components/ui/Icon";
 import { Modal } from "../../components/ui/Modal";
 import { formatVnd, quotationSentText, workflowApi, type WorkflowOrder, type WorkflowQuotation } from "../../services/workflowService";
 import { Notice } from "./WorkflowUI";
+import { errorText } from "./workflowFormat";
 
 /** Một kênh khách nhận báo giá: biểu tượng, tên, mô tả, trạng thái (sẽ gửi / không gửi). */
 function Channel({ icon, title, detail, on, status }: { icon: IconName; title: string; detail: ReactNode; on: boolean; status: string }) {
@@ -30,7 +30,6 @@ export function SendQuotationModal({ order, quotation, onClose, onSent }: {
 }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const fieldErrors = useFieldErrors();
   const items = quotation.items ?? [];
   const consented = !!order.appointment_id;
   const email = order.customer?.email ?? null;
@@ -46,7 +45,7 @@ export function SendQuotationModal({ order, quotation, onClose, onSent }: {
       const result = await workflowApi.sendQuotation(quotation.id);
       await onSent(quotationSentText(result));
       onClose();
-    } catch (err) { fieldErrors.showApi(err); }
+    } catch (err) { setError(errorText(err)); }
     finally { setWorking(false); }
   }
 
@@ -63,6 +62,7 @@ export function SendQuotationModal({ order, quotation, onClose, onSent }: {
 
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
       {error && <Notice tone="error">{error}</Notice>}
+      {error && <p className="text-caption text-cs-muted">Bản nháp và các hạng mục vẫn được lưu. Quay lại để sửa báo giá hoặc chọn voucher khác rồi gửi lại.</p>}
 
       <section className="hv-facts overflow-hidden" aria-label="Tóm tắt báo giá">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-3.5 text-small">
