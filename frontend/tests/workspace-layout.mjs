@@ -38,11 +38,11 @@ assert.doesNotMatch(nav, /Bàn điều hành|Trung tâm điều hành/);
 assert.doesNotMatch(nav, /path: "\/advisor\/[^"]*"[^}]*soon: true/);
 const advisorAppointments = readFileSync(new URL('../src/pages/advisor/Appointments.tsx', import.meta.url), 'utf8');
 assert.match(advisorAppointments, /\/advisor\/create-booking/, 'Lịch hẹn phải có nút mở Đặt lịch hộ');
-// Admin: sidebar mới — mọi mục đều có trang thật; "Sắp có" chỉ cho Khuyến mãi (PO yêu cầu 11/11/2026, task PROMO-01).
+// Admin: sidebar mới — mọi mục đều có trang thật; Khuyến mãi đã được triển khai.
 for (const path of ['/admin/staff', '/admin/repair-orders', '/admin/invoices', '/admin/reviews', '/admin/vehicle-brands', '/admin/audit-logs']) assert.match(nav, new RegExp(`path: "${path}"`));
 const adminNav = nav.slice(nav.indexOf('admin: ['));
-assert.match(adminNav, /path: "\/admin\/promotions"[^}]*soon: true/);
-assert.equal((adminNav.match(/soon: true/g) ?? []).length, 1, 'Admin chỉ được có 1 mục "Sắp có" (Khuyến mãi)');
+assert.match(adminNav, /path: "\/admin\/promotions"/);
+assert.doesNotMatch(adminNav, /path: "\/admin\/promotions"[^}]*soon: true/);
 
 // Không còn chữ trang trí tiếng Anh trong shell.
 assert.doesNotMatch(shell + css, /SERVICE WORKSPACE|BUSINESS CONTROL|WORKSPACE"/);
