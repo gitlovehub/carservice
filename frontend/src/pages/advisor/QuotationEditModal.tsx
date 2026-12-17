@@ -6,12 +6,14 @@ import { Icon } from "../../components/ui/Icon";
 import { Modal } from "../../components/ui/Modal";
 import { QuantityStepper } from "../../components/ui/QuantityStepper";
 import { useFieldErrors, type FieldErrors } from "../../components/ui/useFieldErrors";
+import { ApiClientError } from "../../services/api";
 import {
   formatVnd, toNumber, workflowApi,
   type CatalogPart, type CatalogService, type QuotationLineInput, type WorkflowOrder, type WorkflowQuotation,
 } from "../../services/workflowService";
 import { input, Notice } from "./WorkflowUI";
 import { errorText } from "./workflowFormat";
+import { VoucherPicker } from "./VoucherPicker";
 
 type Line = { key: number; item_type: "SERVICE" | "PART"; ref_id: string; quantity: string; unit_price: string; description: string; required: boolean; required_reason: string };
 
@@ -63,7 +65,7 @@ export function QuotationEditModal({ order, quotation, onClose, onSaved }: {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const fieldErrors = useFieldErrors();
-  const [discount, setDiscount] = useState(String(Math.round(toNumber(quotation.discount_amount)) || ""));
+  const [voucherId, setVoucherId] = useState<number | null>(quotation.voucher_id ?? null);
   const [overnight, setOvernight] = useState(!!quotation.stays_overnight);
   const [lines, setLines] = useState<Line[]>(() => (quotation.items ?? []).map((item, index) => ({
     key: index + 1, item_type: item.item_type,
@@ -87,7 +89,7 @@ export function QuotationEditModal({ order, quotation, onClose, onSaved }: {
     lines.some(l => l.key !== key && l.item_type === type && Number(l.ref_id) === id);
   const freeParts = (key: number) => parts.filter(p => (supplement || recommendedPartIds.has(p.id)) && !takenElsewhere("PART", p.id, key));
 
-  const total = lines.reduce((sum, l) => sum + toNumber(l.unit_price) * toNumber(l.quantity), 0) - (supplement ? 0 : toNumber(discount));
+  const total = lines.reduce((sum, l) => sum + toNumber(l.unit_price) * toNumber(l.quantity), 0);
 
   function update(key: number, changes: Partial<Line>) {
     setError("");
@@ -131,11 +133,15 @@ export function QuotationEditModal({ order, quotation, onClose, onSaved }: {
     if (!items.length) { fieldErrors.general("Báo giá cần ít nhất một dòng."); return; }
     setWorking(true);
     try {
-      await workflowApi.updateQuotation(quotation.id, { discount_amount: supplement ? 0 : toNumber(discount), items, stays_overnight: overnight });
-      await onSaved(`Đã lưu báo giá ${quotation.quotation_code ?? ""}. Kiểm tra lại rồi gửi khách.`);
+      const saved = await workflowApi.updateQuotation(quotation.id, { voucher_id: supplement ? null : voucherId, items, stays_overnight: overnight });
+      await onSaved(`Đã lưu báo giá ${quotation.quotation_code ?? ""}. Backend đã tính giảm ${formatVnd(saved.discount_amount)}; tổng báo giá ${formatVnd(saved.total_amount)}.`);
       onClose();
     } catch (err) {
-      const fieldByApiKey: Record<string, string> = { discount_amount: "discount" };
+      if (err instanceof ApiClientError && err.status === 422 && err.data?.message && !err.data.errors) {
+        fieldErrors.show({ voucher: err.data.message });
+        return;
+      }
+      const fieldByApiKey: Record<string, string> = { voucher_id: "voucher" };
       lines.forEach((line, index) => {
         for (const key of ["item_type", "part_id", "service_id"]) fieldByApiKey[`items.${index}.${key}`] = `${line.key}.ref`;
         fieldByApiKey[`items.${index}.unit_price`] = `${line.key}.price`;
@@ -194,19 +200,22 @@ export function QuotationEditModal({ order, quotation, onClose, onSaved }: {
         <button type="button" className="qe-add" onClick={() => setLines(previous => [...previous, { key: Date.now(), item_type: "SERVICE", ref_id: "", quantity: "1", unit_price: "", description: "", required: false, required_reason: "" }])}>
           <Icon name="plus" size={18}/>Thêm dòng</button>
         {!supplement && <label className="flex items-center gap-3">
-          <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-small text-cs-text-2">Giảm giá (₫)
-            <span title="Trừ vào tổng báo giá. Báo giá phát sinh không áp dụng giảm giá." className="text-cs-muted"><Icon name="info" size={16}/></span></span>
-          <span className="block"><input className={`${input} mt-0! w-48 tabular-nums`} inputMode="numeric" aria-invalid={!!fieldErrors.errors.discount || undefined} value={money(discount)} placeholder="0" onChange={e => { setDiscount(digitsOnly(e.target.value)); fieldErrors.clear("discount"); }}/>
-            <FieldError className="mt-1">{fieldErrors.errors.discount}</FieldError></span>
+          <span className="shrink-0 text-small text-cs-text-2">Voucher</span>
+          <span className="block min-w-0 flex-1 sm:max-w-xl">
+            <VoucherPicker value={voucherId} onChange={id => { setVoucherId(id); fieldErrors.clear("voucher"); }} disabled={working}
+              unavailableLabel={quotation.voucher_code || `Voucher đã chọn (#${quotation.voucher_id}) không còn khả dụng`}/>
+            <FieldError className="mt-1">{fieldErrors.errors.voucher}</FieldError>
+          </span>
         </label>}
       </div>
       <OvernightField checked={overnight} onChange={setOvernight}/>
       {!supplement && !recommendedPartIds.size && <p className="text-caption text-cs-muted">Phụ tùng chỉ chọn được khi đã có trong đề xuất ở bước chẩn đoán.</p>}
+      <p className="text-caption text-cs-muted">Tạm tính trước voucher; backend sẽ tính số giảm và tổng chính thức khi lưu.</p>
     </form>
 
     <footer className="qe-foot flex shrink-0 flex-wrap items-center gap-3 border-t border-cs-border px-6 py-4 sm:px-7">
       <Icon name="coins" size={26} className="text-cs-text-2"/>
-      <span className="text-cs-text-2">Tổng dự kiến</span>
+      <span className="text-cs-text-2">Tạm tính</span>
       <b className="mr-auto text-[1.9rem] font-extrabold leading-none tabular-nums text-cs-accent-text">{formatVnd(total)}</b>
       <Button variant="secondary" className="h-11" disabled={working} onClick={onClose}>Huỷ</Button>
       <Button type="submit" form="quotation-edit-form" variant="primary" icon="check" className="h-11" loading={working} loadingText="Đang lưu..." disabled={!lines.length}>Lưu báo giá</Button>
