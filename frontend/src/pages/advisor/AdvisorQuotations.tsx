@@ -210,9 +210,9 @@ function QuotationPreview({ row, onChanged }: { row: QuotationListRow; onChanged
   const serviceTotal = items.filter(i => i.item_type !== "PART").reduce((sum, i) => sum + toNumber(i.amount), 0);
   const partTotal = items.filter(i => i.item_type === "PART").reduce((sum, i) => sum + toNumber(i.amount), 0);
   const responded = items.some(i => i.is_approved != null);
-  const approvedTotal = items.filter(i => i.is_approved).reduce((sum, i) => sum + toNumber(i.amount), 0);
-  // Tiền khách đồng ý sau giảm giá (giảm giá chỉ trừ khi có ít nhất một hạng mục được đồng ý, không âm).
-  const approvedNet = approvedTotal > 0 ? Math.max(0, approvedTotal - toNumber(q.discount_amount)) : 0;
+  const approvedNet = toNumber(q.approved_net);
+  const voucherLabel = q.voucher_snapshot?.name ?? q.voucher_snapshot?.code ?? q.voucher_code
+    ?? (q.voucher_id ? `Voucher #${q.voucher_id}` : null);
   const inspection = order.inspections?.[0];
   const notes = [
     q.reason && `Lý do phát sinh: ${q.reason}`,
@@ -308,14 +308,18 @@ function QuotationPreview({ row, onChanged }: { row: QuotationListRow; onChanged
           <dl className="adv-quote-total">
             <div><dt>Tổng tiền dịch vụ</dt><dd>{formatVnd(serviceTotal)}</dd></div>
             <div><dt>Tổng tiền phụ tùng</dt><dd>{formatVnd(partTotal)}</dd></div>
-            {toNumber(q.discount_amount) > 0 && <div><dt>Giảm giá</dt><dd>−{formatVnd(q.discount_amount)}</dd></div>}
+            {voucherLabel && <div><dt>Voucher</dt><dd>{voucherLabel}</dd></div>}
             {/* Khách đã trả lời → số nổi bật là tiền các hạng mục khách đồng ý; tổng báo giá gốc giữ để đối chiếu. */}
             {responded
               ? <>
+                {toNumber(q.approved_discount) > 0 && <div><dt>Giảm trên phần được duyệt</dt><dd>−{formatVnd(q.approved_discount)}</dd></div>}
                 <div><dt>Tổng báo giá</dt><dd className="text-cs-text-2">{formatVnd(q.total_amount)}</dd></div>
-                <div className="adv-quote-grand"><dt>Khách đồng ý</dt><dd>{formatVnd(approvedNet)}</dd></div>
+                <div className="adv-quote-grand"><dt>Khách đồng ý</dt><dd>{formatVnd(q.approved_net ?? 0)}</dd></div>
               </>
-              : <div className="adv-quote-grand"><dt>Tổng chi phí dự kiến</dt><dd>{formatVnd(q.total_amount)}</dd></div>}
+              : <>
+                {toNumber(q.discount_amount) > 0 && <div><dt>Giảm giá</dt><dd>−{formatVnd(q.discount_amount)}</dd></div>}
+                <div className="adv-quote-grand"><dt>Tổng chi phí dự kiến</dt><dd>{formatVnd(q.total_amount)}</dd></div>
+              </>}
           </dl>
         </div>
       </div>}
