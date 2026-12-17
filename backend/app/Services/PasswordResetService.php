@@ -9,7 +9,12 @@ use App\Models\PasswordResetOtp;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
+<<<<<<< HEAD
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\RateLimiter;
+=======
 use Throwable;
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
 
 /**
  * Phát mã OTP đặt lại mật khẩu (6 số, hạn 5 phút) và gửi email.
@@ -21,6 +26,18 @@ class PasswordResetService
 
     public const TTL_MINUTES = 5;
 
+<<<<<<< HEAD
+    /** Số lần nhập sai tối đa cho một mã; vượt thì mã bị huỷ, phải yêu cầu mã mới (chống dò 6 số). */
+    public const MAX_ATTEMPTS = 5;
+
+    /** @return bool true nếu gửi email thành công */
+    public function sendOtp(Account $account): bool
+    {
+        // Huỷ các OTP cũ chưa dùng.
+        PasswordResetOtp::query()->where('account_id', $account->id)->whereNull('used_at')->delete();
+        RateLimiter::clear($this->attemptsKey($account));
+
+=======
     public const SEND_LIMIT = 3;
 
     public const SEND_WINDOW_MINUTES = 15;
@@ -45,6 +62,7 @@ class PasswordResetService
 
     public function sendOtp(Account $account, bool $adminInitiated = false): string
     {
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
         $otp = (string) random_int(100000, 999999);
         $result = DB::transaction(function () use ($account, $adminInitiated, $otp): array {
             $lockedAccount = Account::query()->whereKey($account->id)->lockForUpdate()->firstOrFail();
@@ -247,5 +265,33 @@ class PasswordResetService
             ->where('account_id', $accountId)
             ->whereNull('used_at')
             ->update(['used_at' => $at]);
+    }
+
+    /**
+     * Ghi nhận một lần nhập sai mã. Đủ MAX_ATTEMPTS lần thì huỷ mã.
+     *
+     * @return bool true nếu mã vừa bị huỷ vì nhập sai quá nhiều lần
+     */
+    public function registerFailedAttempt(Account $account, PasswordResetOtp $otp): bool
+    {
+        $key = $this->attemptsKey($account);
+        if (RateLimiter::hit($key, self::TTL_MINUTES * 60) < self::MAX_ATTEMPTS) {
+            return false;
+        }
+
+        $otp->forceFill(['used_at' => now()])->save();
+        RateLimiter::clear($key);
+
+        return true;
+    }
+
+    public function clearAttempts(Account $account): void
+    {
+        RateLimiter::clear($this->attemptsKey($account));
+    }
+
+    private function attemptsKey(Account $account): string
+    {
+        return 'password-reset-otp:'.$account->id;
     }
 }

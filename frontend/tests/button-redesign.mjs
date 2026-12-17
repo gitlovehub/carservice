@@ -81,6 +81,7 @@ for (const needle of ['icon="send"', 'iconRight="arrow-right"', 'variant="tonal"
 const delivery = read('../src/pages/advisor/AdvisorDelivery.tsx');
 assert(delivery.includes('disabled={working || state !== "ready"}'), 'Bàn giao: nút chỉ bấm được khi đủ điều kiện');
 const adminDashboard = read('../src/pages/admin/AdminDashboard.tsx');
+<<<<<<< HEAD
 assert(adminDashboard.includes('StatCard') && adminDashboard.includes('<PeriodFilter period={period}'), 'Dashboard Admin: thẻ số liệu + bộ lọc kỳ dùng chung');
 const periodSource = read('../src/pages/admin/kit/period.ts');
 const periodModule = { exports: {} };
@@ -100,6 +101,9 @@ assert.deepEqual(JSON.parse(JSON.stringify(period.periodRange({ preset: 'custom'
 const periodFilter = read('../src/pages/admin/kit/PeriodFilter.tsx');
 assert.match(periodFilter, /change\(draft\.all \? \{ preset: "all", from: "", to: "" \} : \{ preset: "custom", from: draft\.from, to: draft\.to \}\)/,
   'Bộ lọc chỉ áp dụng khoảng đã chọn và chuyển ngày vào tham số API');
+=======
+assert(adminDashboard.includes('<StatCard') && adminDashboard.includes('<PeriodFilter'), 'Dashboard Admin: thẻ số liệu + bộ chọn khoảng thời gian');
+>>>>>>> main
 const accounts = read('../src/pages/admin/Accounts.tsx');
 assert(accounts.includes('icon: "key"') && accounts.includes('icon: "lock", danger: true') && accounts.includes('variant="primary" icon="plus"'), 'Tài khoản: Đặt lại mật khẩu, Khóa (danger), Tạo tài khoản primary');
 

@@ -10,7 +10,11 @@ use App\Models\WorkItemAssignment;
 use App\Services\RepairOrderService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+<<<<<<< HEAD
+use Illuminate\Validation\Rule;
+=======
 use Illuminate\Support\Facades\DB;
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
 
 class WorkItemController extends Controller
 {
@@ -50,12 +54,16 @@ class WorkItemController extends Controller
     public function storeUsedPart(Request $request, RepairOrder $repairOrder): JsonResponse
     {
 
+        // Đơn giá luôn theo báo giá khách đã duyệt (RepairOrderService::recordUsedPart) — không nhận giá từ client.
         $data = $request->validate([
+<<<<<<< HEAD
+            'work_item_id' => ['nullable', 'integer', Rule::exists('work_items', 'id')->where('repair_order_id', $repairOrder->id)],
+=======
             'work_item_id' => ['nullable', 'integer', 'min:1'],
+>>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
             'part_id' => ['required', 'integer', 'exists:parts,id'],
             'quantity' => ['required', 'integer', 'min:1'],
-            'unit_price' => ['nullable', 'numeric', 'min:0'],
-        ]);
+        ], ['work_item_id.exists' => 'Công việc không thuộc phiếu sửa chữa này.']);
 
         $usedPart = DB::transaction(function () use ($request, $repairOrder, $data) {
             $order = RepairOrder::query()->lockForUpdate()->findOrFail($repairOrder->id);

@@ -1,4 +1,5 @@
 -- ============================================================================
+<<<<<<< HEAD
 -- CARSERVICE DATABASE SCHEMA SNAPSHOT (generated from backend/database/migrations)
 -- Nguon schema chinh thuc la backend/database/migrations.
 -- Khong sua tay file nay; tao lai bang cach migrate tren MySQL trong va mysqldump.
@@ -16,6 +17,16 @@
 /*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
 /*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
 DROP TABLE IF EXISTS `accounts`;
+=======
+-- CARSERVICE — SCHEMA HIỆN HÀNH (chỉ cấu trúc, KHÔNG có dữ liệu)
+-- Xuất từ database sau khi chạy đủ migration (backend/database/migrations), 26/11/2026 — 64 bảng.
+-- Nguồn chuẩn là migrations: dựng DB bằng `php artisan migrate`. File này để tham khảo / vẽ ERD.
+-- Tài liệu thiết kế ban đầu (V6, có giải thích nghiệp vụ): docs/database/Database-v6-thiet-ke-ban-dau.sql
+-- ============================================================================
+
+CREATE DATABASE IF NOT EXISTS `carservice_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE `carservice_db`;
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `accounts` (
@@ -25,6 +36,10 @@ CREATE TABLE `accounts` (
   `password_hash` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `role` varchar(30) COLLATE utf8mb4_unicode_ci NOT NULL,
   `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'ACTIVE',
+<<<<<<< HEAD
+=======
+  `last_login_at` timestamp NULL DEFAULT NULL,
+>>>>>>> main
   `avatar` mediumtext COLLATE utf8mb4_unicode_ci,
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
@@ -32,7 +47,10 @@ CREATE TABLE `accounts` (
   UNIQUE KEY `accounts_email_unique` (`email`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `appointment_packages`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `appointment_packages` (
@@ -45,7 +63,10 @@ CREATE TABLE `appointment_packages` (
   CONSTRAINT `appointment_packages_package_id_foreign` FOREIGN KEY (`package_id`) REFERENCES `maintenance_packages` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `appointment_services`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `appointment_services` (
@@ -58,7 +79,10 @@ CREATE TABLE `appointment_services` (
   CONSTRAINT `appointment_services_service_id_foreign` FOREIGN KEY (`service_id`) REFERENCES `services` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `appointments`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `appointments` (
@@ -91,7 +115,10 @@ CREATE TABLE `appointments` (
   CONSTRAINT `appointments_vehicle_id_foreign` FOREIGN KEY (`vehicle_id`) REFERENCES `vehicles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `assignments`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `assignments` (
@@ -110,7 +137,10 @@ CREATE TABLE `assignments` (
   CONSTRAINT `assignments_technician_id_foreign` FOREIGN KEY (`technician_id`) REFERENCES `technician_profiles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `audit_logs`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `audit_logs` (
@@ -129,10 +159,17 @@ CREATE TABLE `audit_logs` (
   PRIMARY KEY (`id`),
   KEY `audit_logs_account_id_foreign` (`account_id`),
   KEY `audit_logs_auditable_type_auditable_id_index` (`auditable_type`,`auditable_id`),
+<<<<<<< HEAD
   CONSTRAINT `audit_logs_account_id_foreign` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `cache`;
+=======
+  KEY `audit_logs_created_at_index` (`created_at`),
+  CONSTRAINT `audit_logs_account_id_foreign` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `cache` (
@@ -143,7 +180,10 @@ CREATE TABLE `cache` (
   KEY `cache_expiration_index` (`expiration`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `cache_locks`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `cache_locks` (
@@ -154,7 +194,10 @@ CREATE TABLE `cache_locks` (
   KEY `cache_locks_expiration_index` (`expiration`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `confirmation_otps`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `confirmation_otps` (
@@ -181,7 +224,10 @@ CREATE TABLE `confirmation_otps` (
   CONSTRAINT `confirmation_otps_requested_by_account_id_foreign` FOREIGN KEY (`requested_by_account_id`) REFERENCES `accounts` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `contact_messages`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `contact_messages` (
@@ -198,7 +244,10 @@ CREATE TABLE `contact_messages` (
   KEY `contact_messages_status_index` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `customer_confirmations`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `customer_confirmations` (
@@ -226,7 +275,10 @@ CREATE TABLE `customer_confirmations` (
   CONSTRAINT `customer_confirmations_witness_employee_id_foreign` FOREIGN KEY (`witness_employee_id`) REFERENCES `employees` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `customers`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `customers` (
@@ -245,7 +297,10 @@ CREATE TABLE `customers` (
   CONSTRAINT `customers_account_id_foreign` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `email_verification_otps`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `email_verification_otps` (
@@ -261,7 +316,10 @@ CREATE TABLE `email_verification_otps` (
   CONSTRAINT `email_verification_otps_account_id_foreign` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `employees`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `employees` (
@@ -277,7 +335,10 @@ CREATE TABLE `employees` (
   CONSTRAINT `employees_account_id_foreign` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `failed_jobs`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `failed_jobs` (
@@ -293,7 +354,10 @@ CREATE TABLE `failed_jobs` (
   KEY `failed_jobs_connection_queue_failed_at_index` (`connection`,`queue`,`failed_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `garage_settings`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `garage_settings` (
@@ -320,7 +384,10 @@ CREATE TABLE `garage_settings` (
   CONSTRAINT `garage_settings_updated_by_account_id_foreign` FOREIGN KEY (`updated_by_account_id`) REFERENCES `accounts` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `handover_checklist_items`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `handover_checklist_items` (
@@ -340,7 +407,10 @@ CREATE TABLE `handover_checklist_items` (
   CONSTRAINT `handover_checklist_items_vehicle_handover_id_foreign` FOREIGN KEY (`vehicle_handover_id`) REFERENCES `vehicle_handovers` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `handover_exceptions`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `handover_exceptions` (
@@ -367,7 +437,10 @@ CREATE TABLE `handover_exceptions` (
   CONSTRAINT `handover_exceptions_vehicle_handover_id_foreign` FOREIGN KEY (`vehicle_handover_id`) REFERENCES `vehicle_handovers` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `holidays`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `holidays` (
@@ -378,7 +451,10 @@ CREATE TABLE `holidays` (
   UNIQUE KEY `uk_holiday_date` (`holiday_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `idempotency_keys`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `idempotency_keys` (
@@ -399,7 +475,10 @@ CREATE TABLE `idempotency_keys` (
   CONSTRAINT `idempotency_keys_account_id_foreign` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `inspection_items`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `inspection_items` (
@@ -415,7 +494,10 @@ CREATE TABLE `inspection_items` (
   CONSTRAINT `inspection_items_inspection_id_foreign` FOREIGN KEY (`inspection_id`) REFERENCES `inspections` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `inspection_recommendations`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `inspection_recommendations` (
@@ -440,7 +522,10 @@ CREATE TABLE `inspection_recommendations` (
   CONSTRAINT `inspection_recommendations_service_id_foreign` FOREIGN KEY (`service_id`) REFERENCES `services` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `inspections`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `inspections` (
@@ -462,7 +547,10 @@ CREATE TABLE `inspections` (
   CONSTRAINT `inspections_technician_id_foreign` FOREIGN KEY (`technician_id`) REFERENCES `technician_profiles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `inventories`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `inventories` (
@@ -476,7 +564,10 @@ CREATE TABLE `inventories` (
   CONSTRAINT `inventories_part_id_foreign` FOREIGN KEY (`part_id`) REFERENCES `parts` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `inventory_transactions`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `inventory_transactions` (
@@ -500,7 +591,10 @@ CREATE TABLE `inventory_transactions` (
   CONSTRAINT `inventory_transactions_used_part_id_foreign` FOREIGN KEY (`used_part_id`) REFERENCES `used_parts` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `invoice_items`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `invoice_items` (
@@ -523,7 +617,10 @@ CREATE TABLE `invoice_items` (
   CONSTRAINT `invoice_items_service_id_foreign` FOREIGN KEY (`service_id`) REFERENCES `services` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `invoices`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `invoices` (
@@ -536,6 +633,7 @@ CREATE TABLE `invoices` (
   `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'UNPAID',
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+<<<<<<< HEAD
   `voucher_id` bigint unsigned DEFAULT NULL,
   `voucher_code` varchar(30) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `voucher_snapshot` json DEFAULT NULL,
@@ -548,6 +646,15 @@ CREATE TABLE `invoices` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `job_batches`;
+=======
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `invoices_repair_order_id_unique` (`repair_order_id`),
+  UNIQUE KEY `invoices_invoice_code_unique` (`invoice_code`),
+  KEY `invoices_created_at_index` (`created_at`),
+  CONSTRAINT `invoices_repair_order_id_foreign` FOREIGN KEY (`repair_order_id`) REFERENCES `repair_orders` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `job_batches` (
@@ -564,7 +671,10 @@ CREATE TABLE `job_batches` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `jobs`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `jobs` (
@@ -579,7 +689,10 @@ CREATE TABLE `jobs` (
   KEY `jobs_queue_index` (`queue`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `maintenance_package_parts`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `maintenance_package_parts` (
@@ -592,7 +705,10 @@ CREATE TABLE `maintenance_package_parts` (
   CONSTRAINT `maintenance_package_parts_part_id_foreign` FOREIGN KEY (`part_id`) REFERENCES `parts` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `maintenance_package_services`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `maintenance_package_services` (
@@ -605,7 +721,10 @@ CREATE TABLE `maintenance_package_services` (
   CONSTRAINT `maintenance_package_services_service_id_foreign` FOREIGN KEY (`service_id`) REFERENCES `services` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `maintenance_packages`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `maintenance_packages` (
@@ -623,7 +742,10 @@ CREATE TABLE `maintenance_packages` (
   CONSTRAINT `maintenance_packages_vehicle_model_id_foreign` FOREIGN KEY (`vehicle_model_id`) REFERENCES `vehicle_models` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `media_attachments`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `media_attachments` (
@@ -651,7 +773,10 @@ CREATE TABLE `media_attachments` (
   CONSTRAINT `media_attachments_uploaded_by_account_id_foreign` FOREIGN KEY (`uploaded_by_account_id`) REFERENCES `accounts` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `migrations`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `migrations` (
@@ -661,7 +786,10 @@ CREATE TABLE `migrations` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `notifications`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `notifications` (
@@ -686,7 +814,10 @@ CREATE TABLE `notifications` (
   CONSTRAINT `notifications_repair_order_id_foreign` FOREIGN KEY (`repair_order_id`) REFERENCES `repair_orders` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `part_compatibilities`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `part_compatibilities` (
@@ -704,7 +835,10 @@ CREATE TABLE `part_compatibilities` (
   CONSTRAINT `part_compatibilities_vehicle_model_id_foreign` FOREIGN KEY (`vehicle_model_id`) REFERENCES `vehicle_models` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `part_requests`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `part_requests` (
@@ -735,7 +869,10 @@ CREATE TABLE `part_requests` (
   CONSTRAINT `part_requests_repair_order_id_foreign` FOREIGN KEY (`repair_order_id`) REFERENCES `repair_orders` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `parts`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `parts` (
@@ -755,6 +892,7 @@ CREATE TABLE `parts` (
   UNIQUE KEY `parts_sku_unique` (`sku`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `password_reset_limits`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -771,6 +909,8 @@ CREATE TABLE `password_reset_limits` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `password_reset_otps`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `password_reset_otps` (
@@ -786,7 +926,10 @@ CREATE TABLE `password_reset_otps` (
   CONSTRAINT `password_reset_otps_account_id_foreign` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `password_reset_tokens`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `password_reset_tokens` (
@@ -796,7 +939,10 @@ CREATE TABLE `password_reset_tokens` (
   PRIMARY KEY (`email`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `payments`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `payments` (
@@ -821,11 +967,18 @@ CREATE TABLE `payments` (
   UNIQUE KEY `payments_gateway_txn_ref_unique` (`gateway_txn_ref`),
   KEY `idx_payments_invoice_status` (`invoice_id`,`status`),
   KEY `payments_recorded_by_foreign` (`recorded_by`),
+<<<<<<< HEAD
+=======
+  KEY `payments_status_paid_at_index` (`status`,`paid_at`),
+>>>>>>> main
   CONSTRAINT `payments_invoice_id_foreign` FOREIGN KEY (`invoice_id`) REFERENCES `invoices` (`id`),
   CONSTRAINT `payments_recorded_by_foreign` FOREIGN KEY (`recorded_by`) REFERENCES `accounts` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `personal_access_tokens`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `personal_access_tokens` (
@@ -845,7 +998,10 @@ CREATE TABLE `personal_access_tokens` (
   KEY `personal_access_tokens_expires_at_index` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `pickup_authorizations`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `pickup_authorizations` (
@@ -868,7 +1024,10 @@ CREATE TABLE `pickup_authorizations` (
   CONSTRAINT `pickup_authorizations_repair_order_id_foreign` FOREIGN KEY (`repair_order_id`) REFERENCES `repair_orders` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `quotation_item_responses`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `quotation_item_responses` (
@@ -884,7 +1043,10 @@ CREATE TABLE `quotation_item_responses` (
   CONSTRAINT `quotation_item_responses_quotation_item_id_foreign` FOREIGN KEY (`quotation_item_id`) REFERENCES `quotation_items` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `quotation_items`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `quotation_items` (
@@ -910,7 +1072,10 @@ CREATE TABLE `quotation_items` (
   CONSTRAINT `quotation_items_service_id_foreign` FOREIGN KEY (`service_id`) REFERENCES `services` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `quotations`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `quotations` (
@@ -931,14 +1096,18 @@ CREATE TABLE `quotations` (
   `customer_response_at` timestamp NULL DEFAULT NULL,
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+<<<<<<< HEAD
   `voucher_id` bigint unsigned DEFAULT NULL,
   `voucher_code` varchar(30) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `voucher_snapshot` json DEFAULT NULL,
+=======
+>>>>>>> main
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_quotation_version` (`repair_order_id`,`version`),
   UNIQUE KEY `quotations_quotation_code_unique` (`quotation_code`),
   KEY `quotations_advisor_id_foreign` (`advisor_id`),
   KEY `quotations_parent_quotation_id_foreign` (`parent_quotation_id`),
+<<<<<<< HEAD
   KEY `quotations_voucher_id_foreign` (`voucher_id`),
   CONSTRAINT `quotations_advisor_id_foreign` FOREIGN KEY (`advisor_id`) REFERENCES `employees` (`id`),
   CONSTRAINT `quotations_parent_quotation_id_foreign` FOREIGN KEY (`parent_quotation_id`) REFERENCES `quotations` (`id`),
@@ -947,6 +1116,13 @@ CREATE TABLE `quotations` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `repair_order_status_history`;
+=======
+  CONSTRAINT `quotations_advisor_id_foreign` FOREIGN KEY (`advisor_id`) REFERENCES `employees` (`id`),
+  CONSTRAINT `quotations_parent_quotation_id_foreign` FOREIGN KEY (`parent_quotation_id`) REFERENCES `quotations` (`id`),
+  CONSTRAINT `quotations_repair_order_id_foreign` FOREIGN KEY (`repair_order_id`) REFERENCES `repair_orders` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `repair_order_status_history` (
@@ -963,7 +1139,10 @@ CREATE TABLE `repair_order_status_history` (
   CONSTRAINT `repair_order_status_history_repair_order_id_foreign` FOREIGN KEY (`repair_order_id`) REFERENCES `repair_orders` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `repair_orders`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `repair_orders` (
@@ -1002,6 +1181,10 @@ CREATE TABLE `repair_orders` (
   KEY `idx_repair_orders_status` (`status`),
   KEY `repair_orders_booked_vehicle_id_foreign` (`booked_vehicle_id`),
   KEY `repair_orders_quality_checked_by_foreign` (`quality_checked_by`),
+<<<<<<< HEAD
+=======
+  KEY `repair_orders_received_at_index` (`received_at`),
+>>>>>>> main
   CONSTRAINT `repair_orders_advisor_id_foreign` FOREIGN KEY (`advisor_id`) REFERENCES `employees` (`id`),
   CONSTRAINT `repair_orders_appointment_id_foreign` FOREIGN KEY (`appointment_id`) REFERENCES `appointments` (`id`),
   CONSTRAINT `repair_orders_booked_vehicle_id_foreign` FOREIGN KEY (`booked_vehicle_id`) REFERENCES `vehicles` (`id`),
@@ -1010,7 +1193,10 @@ CREATE TABLE `repair_orders` (
   CONSTRAINT `repair_orders_vehicle_id_foreign` FOREIGN KEY (`vehicle_id`) REFERENCES `vehicles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `review_reply_revisions`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `review_reply_revisions` (
@@ -1028,7 +1214,10 @@ CREATE TABLE `review_reply_revisions` (
   CONSTRAINT `review_reply_revisions_review_id_foreign` FOREIGN KEY (`review_id`) REFERENCES `reviews` (`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `reviews`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `reviews` (
@@ -1052,7 +1241,10 @@ CREATE TABLE `reviews` (
   CONSTRAINT `reviews_repair_order_id_foreign` FOREIGN KEY (`repair_order_id`) REFERENCES `repair_orders` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `service_categories`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `service_categories` (
@@ -1066,6 +1258,7 @@ CREATE TABLE `service_categories` (
   UNIQUE KEY `service_categories_name_unique` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `service_specialty`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1080,6 +1273,8 @@ CREATE TABLE `service_specialty` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `service_steps`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `service_steps` (
@@ -1096,7 +1291,10 @@ CREATE TABLE `service_steps` (
   CONSTRAINT `service_steps_service_id_foreign` FOREIGN KEY (`service_id`) REFERENCES `services` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `services`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `services` (
@@ -1116,13 +1314,19 @@ CREATE TABLE `services` (
   `sort_order` int unsigned NOT NULL DEFAULT '0',
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+<<<<<<< HEAD
   `specialty_requirements_configured` tinyint(1) NOT NULL DEFAULT '0',
+=======
+>>>>>>> main
   PRIMARY KEY (`id`),
   KEY `services_category_id_foreign` (`category_id`),
   CONSTRAINT `services_category_id_foreign` FOREIGN KEY (`category_id`) REFERENCES `service_categories` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `sessions`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `sessions` (
@@ -1137,6 +1341,7 @@ CREATE TABLE `sessions` (
   KEY `sessions_last_activity_index` (`last_activity`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `specialties`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1165,6 +1370,8 @@ CREATE TABLE `specialty_technician_profile` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `technician_profiles`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `technician_profiles` (
@@ -1175,13 +1382,19 @@ CREATE TABLE `technician_profiles` (
   `is_available` tinyint(1) NOT NULL DEFAULT '1',
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+<<<<<<< HEAD
   `experience_years` tinyint unsigned DEFAULT NULL,
+=======
+>>>>>>> main
   PRIMARY KEY (`id`),
   UNIQUE KEY `technician_profiles_employee_id_unique` (`employee_id`),
   CONSTRAINT `technician_profiles_employee_id_foreign` FOREIGN KEY (`employee_id`) REFERENCES `employees` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `technician_schedules`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `technician_schedules` (
@@ -1197,7 +1410,10 @@ CREATE TABLE `technician_schedules` (
   CONSTRAINT `technician_schedules_technician_id_foreign` FOREIGN KEY (`technician_id`) REFERENCES `technician_profiles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `used_parts`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `used_parts` (
@@ -1218,7 +1434,10 @@ CREATE TABLE `used_parts` (
   CONSTRAINT `used_parts_work_item_id_foreign` FOREIGN KEY (`work_item_id`) REFERENCES `work_items` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `vehicle_brands`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `vehicle_brands` (
@@ -1234,7 +1453,10 @@ CREATE TABLE `vehicle_brands` (
   KEY `vehicle_brands_status_index` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `vehicle_handovers`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `vehicle_handovers` (
@@ -1272,7 +1494,10 @@ CREATE TABLE `vehicle_handovers` (
   CONSTRAINT `vehicle_handovers_vehicle_id_foreign` FOREIGN KEY (`vehicle_id`) REFERENCES `vehicles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `vehicle_models`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `vehicle_models` (
@@ -1292,7 +1517,10 @@ CREATE TABLE `vehicle_models` (
   CONSTRAINT `vehicle_models_brand_id_foreign` FOREIGN KEY (`brand_id`) REFERENCES `vehicle_brands` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `vehicle_trims`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `vehicle_trims` (
@@ -1309,7 +1537,10 @@ CREATE TABLE `vehicle_trims` (
   CONSTRAINT `vehicle_trims_model_id_foreign` FOREIGN KEY (`model_id`) REFERENCES `vehicle_models` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `vehicles`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `vehicles` (
@@ -1327,17 +1558,31 @@ CREATE TABLE `vehicles` (
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   `deleted_at` timestamp NULL DEFAULT NULL,
+<<<<<<< HEAD
   PRIMARY KEY (`id`),
   UNIQUE KEY `vehicles_license_plate_unique` (`license_plate`),
   UNIQUE KEY `vehicles_vin_unique` (`vin`),
   KEY `vehicles_customer_id_foreign` (`customer_id`),
   KEY `vehicles_model_id_foreign` (`model_id`),
   KEY `vehicles_trim_id_foreign` (`trim_id`),
+=======
+  `active_license_plate` varchar(20) COLLATE utf8mb4_unicode_ci GENERATED ALWAYS AS ((case when (`deleted_at` is null) then `license_plate` end)) VIRTUAL,
+  `active_vin` varchar(50) COLLATE utf8mb4_unicode_ci GENERATED ALWAYS AS ((case when (`deleted_at` is null) then `vin` end)) VIRTUAL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `vehicles_active_license_plate_unique` (`active_license_plate`),
+  UNIQUE KEY `vehicles_active_vin_unique` (`active_vin`),
+  KEY `vehicles_customer_id_foreign` (`customer_id`),
+  KEY `vehicles_model_id_foreign` (`model_id`),
+  KEY `vehicles_trim_id_foreign` (`trim_id`),
+  KEY `vehicles_license_plate_index` (`license_plate`),
+  KEY `vehicles_vin_index` (`vin`),
+>>>>>>> main
   CONSTRAINT `vehicles_customer_id_foreign` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`),
   CONSTRAINT `vehicles_model_id_foreign` FOREIGN KEY (`model_id`) REFERENCES `vehicle_models` (`id`),
   CONSTRAINT `vehicles_trim_id_foreign` FOREIGN KEY (`trim_id`) REFERENCES `vehicle_trims` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `voucher_redemptions`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1435,6 +1680,8 @@ CREATE TABLE `work_item_assignments` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `work_items`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `work_items` (
@@ -1461,7 +1708,10 @@ CREATE TABLE `work_items` (
   CONSTRAINT `work_items_technician_id_foreign` FOREIGN KEY (`technician_id`) REFERENCES `technician_profiles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 DROP TABLE IF EXISTS `working_hours`;
+=======
+>>>>>>> main
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `working_hours` (
@@ -1477,6 +1727,7 @@ CREATE TABLE `working_hours` (
   UNIQUE KEY `uk_working_day` (`day_of_week`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+<<<<<<< HEAD
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;
@@ -1605,3 +1856,5 @@ UNLOCK TABLES;
 /*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
+=======
+>>>>>>> main
