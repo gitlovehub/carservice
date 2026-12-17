@@ -2,6 +2,7 @@
 // section nào không có dữ liệu thì ẩn hẳn, không hiển thị nội dung giả.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
 import { money } from './serviceDisplay';
 import { useApi, useGarage } from './publicData';
 
@@ -12,10 +13,14 @@ const Section = ({ id, title, action, children }: { id?: string; title: string; 
 type Pkg = { id: number; name: string; description: string | null; mileage_milestone: number | null; month_milestone: number | null; price: number | null; services: { id: number; name: string }[] };
 export function MaintenancePackages() {
   const res = useApi<Pkg[] | { data: Pkg[] }>('/maintenance-packages');
-  const list = (Array.isArray(res) ? res : res?.data ?? []).slice().sort((a, b) => (a.mileage_milestone ?? 0) - (b.mileage_milestone ?? 0) || (a.price ?? 0) - (b.price ?? 0)).slice(0, 4);
-  if (list.length === 0) return null;
+  const response = res.data;
+  const list = (Array.isArray(response) ? response : response?.data ?? []).slice().sort((a, b) => (a.mileage_milestone ?? 0) - (b.mileage_milestone ?? 0) || (a.price ?? 0) - (b.price ?? 0)).slice(0, 4);
+  if (res.status === 'loading' && !response) return <Section title="Gói bảo dưỡng theo mốc km"><LoadingState compact label="Đang tải gói bảo dưỡng…"/></Section>;
+  if (res.status === 'error' && !response) return <Section title="Gói bảo dưỡng theo mốc km"><ErrorState compact description={res.error ?? 'Không tải được gói bảo dưỡng.'} onRetry={res.reload}/></Section>;
+  if (list.length === 0) return <Section title="Gói bảo dưỡng theo mốc km"><EmptyState compact icon="wrench" title="Chưa có gói bảo dưỡng"/></Section>;
   const featured = list.length > 2 ? list[1].id : null; // gói thứ 2 thường là gói khách chọn nhiều nhất
   return <Section title="Gói bảo dưỡng theo mốc km" action={<Link to="/booking">Đặt lịch bảo dưỡng →</Link>}>
+    {res.status === 'error' && <ErrorState compact description={res.error ?? 'Không tải được gói bảo dưỡng mới.'} onRetry={res.reload}/>}
     <div className="v3ref-pkg-grid">{list.map(p => <article key={p.id} className={`v3ref-pkg${p.id === featured ? ' is-featured' : ''}`}>
       {p.id === featured && <span className="v3ref-pkg-flag">Phổ biến</span>}
       <div className="v3ref-pkg-km">{p.mileage_milestone ? <><strong>{p.mileage_milestone.toLocaleString('vi-VN')}</strong> km</> : <strong>Định kỳ</strong>}</div>
@@ -34,14 +39,18 @@ export function MaintenancePackageSlider() {
   const res = useApi<Pkg[] | { data: Pkg[] }>('/maintenance-packages');
   const track = useRef<HTMLDivElement>(null);
   const [edge, setEdge] = useState({ start: true, end: false });
-  const list = (Array.isArray(res) ? res : res?.data ?? []).slice().sort((a, b) => (a.mileage_milestone ?? 0) - (b.mileage_milestone ?? 0) || (a.price ?? 0) - (b.price ?? 0));
+  const response = res.data;
+  const list = (Array.isArray(response) ? response : response?.data ?? []).slice().sort((a, b) => (a.mileage_milestone ?? 0) - (b.mileage_milestone ?? 0) || (a.price ?? 0) - (b.price ?? 0));
   const update = () => { const el = track.current; if (el) setEdge({ start: el.scrollLeft < 4, end: el.scrollLeft + el.clientWidth >= el.scrollWidth - 4 }); };
   useEffect(update, [list.length]);
-  if (list.length === 0) return null;
+  if (res.status === 'loading' && !response) return <section className="v3ref-home-block v3ref-pkg-slider"><div className="v3ref-section-head"><h2>Gói bảo dưỡng theo mốc km</h2></div><LoadingState compact label="Đang tải gói bảo dưỡng…"/></section>;
+  if (res.status === 'error' && !response) return <section className="v3ref-home-block v3ref-pkg-slider"><div className="v3ref-section-head"><h2>Gói bảo dưỡng theo mốc km</h2></div><ErrorState compact description={res.error ?? 'Không tải được gói bảo dưỡng.'} onRetry={res.reload}/></section>;
+  if (list.length === 0) return <section className="v3ref-home-block v3ref-pkg-slider"><div className="v3ref-section-head"><h2>Gói bảo dưỡng theo mốc km</h2></div><EmptyState compact icon="wrench" title="Chưa có gói bảo dưỡng"/></section>;
   // Trượt đúng 1 "trang" (chiều rộng phần đang thấy).
   const go = (dir: number) => track.current?.scrollBy({ left: dir * track.current.clientWidth * 0.9, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   return <section className={`v3ref-home-block v3ref-pkg-slider${edge.start ? ' at-start' : ''}${edge.end ? ' at-end' : ''}`} aria-roledescription="carousel" aria-label="Gói bảo dưỡng theo mốc km">
     <div className="v3ref-section-head"><h2>Gói bảo dưỡng theo mốc km</h2>
+      {res.status === 'error' && <ErrorState compact description={res.error ?? 'Không tải được gói bảo dưỡng mới.'} onRetry={res.reload}/>}
       <div className="v3ref-pkg-nav">
         <button type="button" className="v3ref-rv-arrow" onClick={() => go(-1)} disabled={edge.start} aria-label="Gói trước">‹</button>
         <button type="button" className="v3ref-rv-arrow" onClick={() => go(1)} disabled={edge.end} aria-label="Gói sau">›</button>
@@ -112,7 +121,8 @@ const metricIcons = {
   shield: <svg {...IconProps}><path d="M24 4l16 6v12c0 11-7 19-16 22C15 41 8 33 8 22V10Z"/><path d="M17 24l5 5 9-10"/></svg>,
 };
 export function TrustBanner() {
-  const stats = useApi<{ data: Stats }>('/home-stats')?.data;
+  const statsResult = useApi<{ data: Stats }>('/home-stats');
+  const stats = statsResult.data?.data;
   const metrics: { icon: ReactNode; value: ReactNode; label: string; desc: string }[] = [
     ...(stats && stats.completed_orders > 0 ? [{ icon: metricIcons.car, value: <CountUp value={stats.completed_orders}/>, label: 'Lượt xe đã phục vụ', desc: 'Quy mô hoạt động của gara' }] : []),
     { icon: metricIcons.medal, value: FIXED_METRICS.years, label: 'Năm kinh nghiệm', desc: 'Uy tín và chuyên môn' },
@@ -123,6 +133,9 @@ export function TrustBanner() {
     <img className="v3ref-trustband-car" src="/showcase/hero-red-suv.webp" alt="" aria-hidden="true" loading="lazy" decoding="async"/>
     <svg className="v3ref-trustband-swoosh" viewBox="0 0 1200 80" preserveAspectRatio="none" aria-hidden="true">
       <path d="M0 20C260 60 520 78 760 70s330-30 440-50v60H0Z" fill="#ffffff10"/><path d="M0 48c300 30 640 34 1200-6" stroke="#ff4a5c66" strokeWidth="2" fill="none"/></svg>
+    {statsResult.status === 'loading' && <p role="status">Đang tải số liệu phục vụ…</p>}
+    {statsResult.status === 'error' && <ErrorState compact description={statsResult.error ?? 'Không tải được số liệu phục vụ.'} onRetry={statsResult.reload}/>}
+    {statsResult.status === 'success' && !stats && <p>Chưa có số liệu phục vụ.</p>}
     <ul style={{ ['--tb-cols' as string]: metrics.length }}>{metrics.map(m => <li key={m.label}>
       <span className="v3ref-trustband-icon">{m.icon}</span>
       <strong className="v3ref-trustband-value">{m.value}</strong>
@@ -157,9 +170,12 @@ type WorkingHour = { day_of_week: number; open_time: string; close_time: string;
 const DAY_NAMES = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
 const hhmm = (t: string) => t.slice(0, 5);
 export function GarageContact() {
-  const garage = useGarage();
+  const garageResult = useGarage();
+  const garage = garageResult.data;
   const hoursRes = useApi<{ data: WorkingHour[] }>('/working-hours');
-  if (!garage) return null;
+  if (garageResult.status === 'loading' && !garage) return <Section id="lien-he" title="Ghé thăm CarService"><LoadingState compact label="Đang tải thông tin gara…"/></Section>;
+  if (garageResult.status === 'error' && !garage) return <Section id="lien-he" title="Ghé thăm CarService"><ErrorState compact description={garageResult.error ?? 'Không tải được thông tin gara.'} onRetry={garageResult.reload}/></Section>;
+  if (!garage) return <Section id="lien-he" title="Ghé thăm CarService"><EmptyState compact icon="car" title="Chưa có thông tin gara"/></Section>;
   const address = [garage.address_line, garage.ward, garage.district, garage.province].filter(Boolean).join(', ');
   const hasMap = garage.latitude != null && garage.longitude != null;
   const lat = Number(garage.latitude), lng = Number(garage.longitude);
@@ -167,16 +183,21 @@ export function GarageContact() {
   const mapSrc = hasMap ? `https://www.openstreetmap.org/export/embed.html?bbox=${lng - d}%2C${lat - d / 2}%2C${lng + d}%2C${lat + d / 2}&layer=mapnik&marker=${lat}%2C${lng}` : null;
   const directions = hasMap ? `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
   // Hiển thị Thứ 2 → Chủ nhật.
-  const hours = [1, 2, 3, 4, 5, 6, 0].map(day => ({ day, h: hoursRes?.data.find(x => x.day_of_week === day) }));
+  const workingHours = hoursRes.data?.data ?? [];
+  const hours = [1, 2, 3, 4, 5, 6, 0].map(day => ({ day, h: workingHours.find(x => x.day_of_week === day) }));
   const today = new Date().getDay();
   return <Section id="lien-he" title="Ghé thăm CarService">
+    {garageResult.status === 'error' && <ErrorState compact description={garageResult.error ?? 'Không tải được thông tin gara mới.'} onRetry={garageResult.reload}/>}
     <div className="v3ref-contact">
       <div className="v3ref-contact-info">
         <h3>Địa chỉ tại:</h3>
         {address && <p><span aria-hidden="true">⌖</span>{address}</p>}
         {garage.phone && <p><span aria-hidden="true">☏</span><a href={`tel:${garage.phone.replace(/[^\d+]/g, '')}`}>{garage.phone}</a></p>}
         {garage.email && <p><span aria-hidden="true">✉</span><a href={`mailto:${garage.email}`}>{garage.email}</a></p>}
-        {hoursRes && <table className="v3ref-hours"><caption>Giờ mở cửa</caption><tbody>{hours.map(({ day, h }) =>
+        {hoursRes.status === 'loading' && <p role="status">Đang tải giờ làm việc…</p>}
+        {hoursRes.status === 'error' && <ErrorState compact description={hoursRes.error ?? 'Không tải được giờ làm việc.'} onRetry={hoursRes.reload}/>}
+        {hoursRes.status === 'success' && workingHours.length === 0 && <p>Chưa có giờ làm việc.</p>}
+        {hoursRes.status === 'success' && <table className="v3ref-hours"><caption>Giờ mở cửa</caption><tbody>{hours.map(({ day, h }) =>
           <tr key={day} className={day === today ? 'is-today' : undefined}><th scope="row">{DAY_NAMES[day]}</th>
             <td>{h && Number(h.is_active) ? `${hhmm(h.open_time)} – ${hhmm(h.close_time)}` : 'Nghỉ'}</td></tr>)}</tbody></table>}
         <div className="v3ref-contact-actions">
