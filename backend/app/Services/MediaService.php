@@ -11,6 +11,7 @@ use App\Models\VehicleHandover;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -72,41 +73,68 @@ class MediaService
             throw ValidationException::withMessages(['file' => 'Ảnh vượt quá 10 MB.']);
         }
 
-        return DB::transaction(function () use ($file, $attachable, $uploader, $meta, $mime): MediaAttachment {
-            $count = MediaAttachment::query()
-                ->where('attachable_type', $attachable::class)
-                ->where('attachable_id', $attachable->getKey())
-                ->lockForUpdate()
-                ->count();
-            if ($count >= MediaAttachment::MAX_PER_OWNER) {
-                throw ValidationException::withMessages(['file' => 'Đã đạt tối đa '.MediaAttachment::MAX_PER_OWNER.' ảnh cho chứng từ này.']);
+        $storedPath = null;
+        try {
+            return DB::transaction(function () use ($file, $attachable, $uploader, $meta, $mime, &$storedPath): MediaAttachment {
+                $count = MediaAttachment::query()
+                    ->where('attachable_type', $attachable::class)
+                    ->where('attachable_id', $attachable->getKey())
+                    ->lockForUpdate()
+                    ->count();
+                if ($count >= MediaAttachment::MAX_PER_OWNER) {
+                    throw ValidationException::withMessages(['file' => 'Đã đạt tối đa '.MediaAttachment::MAX_PER_OWNER.' ảnh cho chứng từ này.']);
+                }
+
+                $extension = match ($mime) {
+                    'image/png' => 'png',
+                    'image/webp' => 'webp',
+                    default => 'jpg',
+                };
+                $path = $file->storeAs('evidence/'.now()->format('Y/m'), Str::uuid().'.'.$extension, self::DISK);
+                if ($path === false) {
+                    throw new \RuntimeException('Không lưu được ảnh.');
+                }
+                $storedPath = $path;
+
+                return MediaAttachment::query()->create([
+                    'attachable_type' => $attachable::class,
+                    'attachable_id' => $attachable->getKey(),
+                    'disk' => self::DISK,
+                    'path' => $path,
+                    'original_name' => Str::limit($file->getClientOriginalName(), 250, ''),
+                    'mime' => $mime,
+                    'size_bytes' => (int) $file->getSize(),
+                    'sha256' => hash_file('sha256', $file->getRealPath()),
+                    'caption' => $meta['caption'] ?? null,
+                    'position_code' => $meta['position_code'] ?? null,
+                    'taken_at' => $meta['taken_at'] ?? null,
+                    'uploaded_by_account_id' => $uploader->id,
+                ]);
+            });
+        } catch (\Throwable $error) {
+            if ($storedPath !== null) {
+                try {
+                    $isReferenced = MediaAttachment::withTrashed()
+                        ->where('disk', self::DISK)
+                        ->where('path', $storedPath)
+                        ->exists();
+                    if (! $isReferenced && ! Storage::disk(self::DISK)->delete($storedPath)) {
+                        throw new \RuntimeException('Storage did not remove the uploaded file.');
+                    }
+                } catch (\Throwable $cleanupError) {
+                    try {
+                        Log::warning('Could not clean up an orphaned evidence upload.', [
+                            'disk' => self::DISK,
+                            'cleanup_error' => $cleanupError::class,
+                        ]);
+                    } catch (\Throwable) {
+                        error_log('Could not log evidence upload cleanup failure.');
+                    }
+                }
             }
 
-            $extension = match ($mime) {
-                'image/png' => 'png',
-                'image/webp' => 'webp',
-                default => 'jpg',
-            };
-            $path = $file->storeAs('evidence/'.now()->format('Y/m'), Str::uuid().'.'.$extension, self::DISK);
-            if ($path === false) {
-                throw new \RuntimeException('Không lưu được ảnh.');
-            }
-
-            return MediaAttachment::query()->create([
-                'attachable_type' => $attachable::class,
-                'attachable_id' => $attachable->getKey(),
-                'disk' => self::DISK,
-                'path' => $path,
-                'original_name' => Str::limit($file->getClientOriginalName(), 250, ''),
-                'mime' => $mime,
-                'size_bytes' => (int) $file->getSize(),
-                'sha256' => hash_file('sha256', $file->getRealPath()),
-                'caption' => $meta['caption'] ?? null,
-                'position_code' => $meta['position_code'] ?? null,
-                'taken_at' => $meta['taken_at'] ?? null,
-                'uploaded_by_account_id' => $uploader->id,
-            ]);
-        });
+            throw $error;
+        }
     }
 
     /**
