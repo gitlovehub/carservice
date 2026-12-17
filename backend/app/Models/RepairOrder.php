@@ -193,7 +193,9 @@ class RepairOrder extends Model
         return $this->hasOne(Quotation::class)->ofMany(
             ['version' => 'max'],
             fn ($query) => $query->where('type', Quotation::TYPE_INITIAL),
-        );
+        )->withSum([
+            'items as approved_items_subtotal' => fn ($query) => $query->where('is_approved', true),
+        ], 'amount');
     }
 
     public function supplementQuotations(): HasMany
