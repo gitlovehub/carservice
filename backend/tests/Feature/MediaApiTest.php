@@ -12,7 +12,12 @@ use App\Models\RepairOrder;
 use App\Models\Vehicle;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Mockery;
+use Ramsey\Uuid\Uuid;
 use Tests\TestCase;
 
 /** P1B — ảnh bằng chứng: lưu private, kiểm loại/dung lượng/số lượng, kiểm quyền xem. */
@@ -78,6 +83,104 @@ class MediaApiTest extends TestCase
         $this->assertStringStartsWith('evidence/', $media->path);
         $this->assertSame(64, strlen($media->sha256));
         $this->assertSame(hash('sha256', Storage::disk('local')->get($media->path)), $media->sha256);
+    }
+
+    public function test_removes_uploaded_file_when_database_insert_rolls_back(): void
+    {
+        $event = 'eloquent.creating: '.MediaAttachment::class;
+        Event::listen($event, static function (): void {
+            throw new \RuntimeException('simulated database insert failure');
+        });
+
+        try {
+            app(\App\Services\MediaService::class)->store(
+                UploadedFile::fake()->image('rollback.jpg'),
+                $this->order,
+                $this->advisor,
+            );
+            $this->fail('The simulated database insert should fail.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('simulated database insert failure', $error->getMessage());
+        } finally {
+            Event::forget($event);
+        }
+
+        $this->assertSame([], Storage::disk('local')->allFiles('evidence'));
+        $this->assertDatabaseCount('media_attachments', 0);
+    }
+
+    public function test_cleanup_failure_is_logged_without_masking_the_database_error(): void
+    {
+        Log::spy();
+        $disk = Storage::disk('local');
+        $diskWithFailedDelete = Mockery::mock($disk)->makePartial();
+        $diskWithFailedDelete->shouldReceive('delete')->once()->andThrow(new \RuntimeException('simulated cleanup failure'));
+        Storage::shouldReceive('disk')->with('local')->andReturn($disk, $diskWithFailedDelete);
+
+        $event = 'eloquent.creating: '.MediaAttachment::class;
+        Event::listen($event, static function (): void {
+            throw new \RuntimeException('original database failure');
+        });
+
+        try {
+            app(\App\Services\MediaService::class)->store(
+                UploadedFile::fake()->image('cleanup.jpg'),
+                $this->order,
+                $this->advisor,
+            );
+            $this->fail('The simulated database insert should fail.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('original database failure', $error->getMessage());
+        } finally {
+            Event::forget($event);
+        }
+
+        Log::shouldHaveReceived('warning')->once()->with(
+            'Could not clean up an orphaned evidence upload.',
+            ['disk' => 'local', 'cleanup_error' => \RuntimeException::class],
+        );
+        $this->assertCount(1, $disk->allFiles('evidence'));
+        $this->assertDatabaseCount('media_attachments', 0);
+    }
+
+    public function test_does_not_remove_a_file_referenced_by_an_existing_attachment(): void
+    {
+        $uuid = '8d747f7c-5f6e-4e8d-a5a2-f59f97a11822';
+        $path = 'evidence/'.now()->format('Y/m').'/'.$uuid.'.jpg';
+        Storage::disk('local')->put($path, 'referenced file');
+        $existing = MediaAttachment::query()->create([
+            'attachable_type' => RepairOrder::class,
+            'attachable_id' => $this->order->id,
+            'disk' => 'local',
+            'path' => $path,
+            'mime' => 'image/jpeg',
+            'size_bytes' => 16,
+            'sha256' => str_repeat('f', 64),
+            'uploaded_by_account_id' => $this->advisor->id,
+        ]);
+        Str::createUuidsUsing(static fn () => Uuid::fromString($uuid));
+
+        $event = 'eloquent.creating: '.MediaAttachment::class;
+        Event::listen($event, static function (): void {
+            throw new \RuntimeException('simulated database insert failure');
+        });
+
+        try {
+            app(\App\Services\MediaService::class)->store(
+                UploadedFile::fake()->image('collision.jpg'),
+                $this->order,
+                $this->advisor,
+            );
+            $this->fail('The simulated database insert should fail.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('simulated database insert failure', $error->getMessage());
+        } finally {
+            Event::forget($event);
+            Str::createUuidsNormally();
+        }
+
+        Storage::disk('local')->assertExists($path);
+        $this->assertNotNull($existing->fresh());
     }
 
     public function test_rejects_wrong_type_oversize_unknown_target_and_bad_position(): void
