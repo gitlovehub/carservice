@@ -1,4 +1,5 @@
 import { fetchApi } from "./api";
+import type { VoucherSnapshot } from "./voucherService";
 import { statusLabels } from "../config/status";
 
 /* ---------- Kiểu dữ liệu theo API_Documentation & backend thực tế ---------- */
@@ -103,6 +104,12 @@ export type CustomerQuotation = {
   subtotal: number | string;
   discount_amount: number | string;
   total_amount: number | string;
+  voucher_id?: number | null;
+  voucher_code?: string | null;
+  voucher_snapshot?: VoucherSnapshot | null;
+  approved_subtotal?: number | string;
+  approved_discount?: number | string;
+  approved_net?: number | string;
   status: "DRAFT" | "SENT" | "APPROVED" | "PARTIALLY_APPROVED" | "REJECTED" | "CANCELLED" | string;
   valid_until?: string | null;
   customer_response_at?: string | null;
@@ -158,6 +165,9 @@ export type CustomerRepairOrder = {
     total_amount: number | string;
     subtotal?: number | string;
     discount_amount?: number | string;
+    voucher_id?: number | null;
+    voucher_code?: string | null;
+    voucher_snapshot?: VoucherSnapshot | null;
     status: "UNPAID" | "PARTIALLY_PAID" | "PAID" | "CANCELLED" | string;
     created_at?: string | null;
     items?: InvoiceItem[];
