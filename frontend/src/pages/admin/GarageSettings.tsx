@@ -1,10 +1,11 @@
 import { useFieldErrors, type FieldErrors } from "../../components/ui/useFieldErrors";
 import { FieldError } from "../../components/ui/Field";
 import { useEffect, useState, type FormEvent } from "react";
-import { Button, EmptyState, PageHeader } from "../../components/ui";
+import { Button, EmptyState, ErrorState, LoadingState, PageHeader } from "../../components/ui";
 import { AddressAutocomplete } from "../../components/address/AddressAutocomplete";
 import { useAppFeedback } from "../../components/ui/feedbackContext";
 import { garageApi, type GarageInfo } from "../../services/garageService";
+import { userErrorMessage } from "../../services/apiError";
 
 type Form = GarageInfo & { place_provider?: string | null; place_id?: string | null };
 const empty: Form = { name: "CarService", phone: "", email: "", address_line: "", ward: "", district: "", province: "", latitude: null, longitude: null };
@@ -30,15 +31,32 @@ function GarageSettingsForm() {
   const [saved, setSaved] = useState<Form>(empty); // bản đã lưu — dùng khi bấm Huỷ
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadState, setLoadState] = useState<{ status: "loading" | "success" | "error"; data: GarageInfo | null; error: string | null }>({
+    status: "loading", data: null, error: null,
+  });
   const { notify } = useAppFeedback();
   const fieldErrors = useFieldErrors();
   const patchField = (patch: Partial<Form>) => { fieldErrors.clear(...Object.keys(patch)); setForm(current => ({ ...current, ...patch })); };
 
   useEffect(() => {
     let active = true;
-    void garageApi.get().then(data => { if (active && data) { setForm({ ...empty, ...data }); setSaved({ ...empty, ...data }); } });
+    void garageApi.get().then(data => {
+      if (!active) return;
+      if (data) { setForm({ ...empty, ...data }); setSaved({ ...empty, ...data }); }
+      setLoadState({ status: "success", data, error: null });
+    }).catch(error => {
+      if (active) setLoadState(previous => ({
+        status: "error", data: previous.data, error: userErrorMessage(error, "Không tải được thông tin gara."),
+      }));
+    });
     return () => { active = false; };
-  }, []);
+  }, [loadAttempt]);
+
+  const retryLoad = () => {
+    setLoadState(previous => ({ ...previous, status: "loading", error: null }));
+    setLoadAttempt(attempt => attempt + 1);
+  };
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -62,8 +80,18 @@ function GarageSettingsForm() {
 
   const field = "mt-1 w-full rounded-xl border border-cs-border bg-cs-surface-2 px-3 py-2.5 text-sm text-cs-text outline-none focus:border-cs-accent disabled:cursor-not-allowed disabled:opacity-70";
   const hasCoords = form.latitude != null && form.longitude != null;
+  if (loadState.status === "loading" && !loadState.data) return <main className="page-container">
+    <PageHeader title="Thông tin gara" description="Tên, liên hệ và địa chỉ gara."/>
+    <LoadingState label="Đang tải thông tin gara…"/>
+  </main>;
+  if (loadState.status === "error" && !loadState.data) return <main className="page-container">
+    <PageHeader title="Thông tin gara" description="Tên, liên hệ và địa chỉ gara."/>
+    <ErrorState description={loadState.error ?? "Không tải được thông tin gara."} onRetry={retryLoad}/>
+  </main>;
   return <main className="page-container">
     <PageHeader title="Thông tin gara" description="Tên, liên hệ và địa chỉ gara. Bấm “Sửa” để chỉnh, gõ địa chỉ rồi chọn từ gợi ý để có vị trí chính xác trên bản đồ."/>
+    {loadState.status === "loading" && <p role="status" className="mb-3 text-small text-cs-muted">Đang làm mới thông tin gara…</p>}
+    {loadState.status === "error" && <ErrorState compact description={loadState.error ?? "Không làm mới được thông tin gara."} onRetry={retryLoad}/>}
     <form noValidate className="max-w-3xl space-y-4 rounded-2xl border border-cs-border bg-cs-surface p-5" onSubmit={event => void save(event)} data-testid="garage-settings">
       <fieldset disabled={!editing || saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
       <div className="grid gap-3 sm:grid-cols-3">

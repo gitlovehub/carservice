@@ -49,6 +49,10 @@ assert.doesNotMatch(quotes, /Đánh dấu đã phê duyệt|\/respond/, 'Advisor
 const progress = src('src/pages/advisor/AdvisorRepairProgress.tsx');
 assert.match(routes, /path="repair-progress" element=\{<AdvisorRepairProgress\/>\}/);
 assert.match(progress, /withProgress: true/);
+<<<<<<< HEAD
+assert.match(progress, /const busy = working \|\| detail\.loading;/);
+=======
+>>>>>>> main
 assert.match(progress, /disabled=\{busy \|\| unfinished > 0\}/);
 assert.match(progress, /workflowApi\.transition\(order\.id, "complete"\)/);
 // Phụ tùng (mockup 17/11) — chỉ xem theo D-020: không gọi API nhập/xuất/điều chỉnh tồn của Admin.

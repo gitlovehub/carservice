@@ -85,6 +85,7 @@ function printInvoice(order: CustomerRepairOrder, garage: GarageInfo | null) {
   const esc = (v: unknown) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] as string));
   const rows = (invoice.items ?? []).map((it) => `<tr><td>${esc(it.description || (isPart(it) ? "Phụ tùng" : "Dịch vụ"))}</td><td class="c">${esc(Number(it.quantity))}</td><td class="r">${esc(formatMoney(it.unit_price))}</td><td class="r">${esc(formatMoney(it.amount))}</td></tr>`).join("");
   const discount = Number(invoice.discount_amount ?? 0);
+  const voucherLabel = invoice.voucher_snapshot?.name ?? invoice.voucher_snapshot?.code ?? invoice.voucher_code;
   const vehicle = order.vehicle;
   const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Hóa đơn ${esc(invoice.invoice_code)}</title>
 <style>body{font-family:system-ui,"Segoe UI",Arial,sans-serif;color:#111;margin:32px;font-size:14px}h1{font-size:22px;margin:0}.muted{color:#555}.head{display:flex;justify-content:space-between;gap:24px;border-bottom:2px solid #e11d2e;padding-bottom:16px;margin-bottom:20px}
@@ -94,7 +95,7 @@ table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border-bottom:1p
 <div class="grid"><div><span class="muted">Phiếu sửa chữa:</span> <b>${esc(order.repair_order_code)}</b></div><div><span class="muted">Xe:</span> <b>${esc([vehicle?.model?.brand?.name, vehicle?.model?.name, vehicle?.trim?.name].filter(Boolean).join(" "))}</b></div>
 <div><span class="muted">Biển số:</span> <b>${esc(vehicle?.license_plate || "—")}</b></div><div><span class="muted">Số km:</span> <b>${esc(order.mileage_received != null ? `${Number(order.mileage_received).toLocaleString("vi-VN")} km` : "—")}</b></div></div>
 <table><thead><tr><th>Hạng mục</th><th class="c">Số lượng</th><th class="r">Đơn giá</th><th class="r">Thành tiền</th></tr></thead><tbody>${rows}</tbody>
-<tfoot>${discount > 0 ? `<tr><td colspan="3" class="r">Giảm trừ</td><td class="r">-${esc(formatMoney(discount))}</td></tr>` : ""}<tr class="total"><td colspan="3" class="r">Tổng thanh toán</td><td class="r">${esc(formatMoney(invoice.total_amount))}</td></tr></tfoot></table>
+<tfoot>${voucherLabel ? `<tr><td colspan="3" class="r">Voucher ${esc(voucherLabel)}</td><td></td></tr>` : ""}${discount > 0 ? `<tr><td colspan="3" class="r">Giảm trừ</td><td class="r">-${esc(formatMoney(discount))}</td></tr>` : ""}<tr class="total"><td colspan="3" class="r">Tổng thanh toán</td><td class="r">${esc(formatMoney(invoice.total_amount))}</td></tr></tfoot></table>
 <p class="muted" style="margin-top:24px">Trạng thái: ${esc(getStatus("invoice", invoice.status, "customer").label)}</p>
 <script>window.onload=function(){window.print()}</script></body></html>`;
   const win = window.open("", "_blank", "noopener=no,width=900,height=1000");
@@ -271,6 +272,7 @@ export default function ServiceDetailModal({ orderId, onClose }: { orderId: numb
                       {order.invoice ? <>
                         <p className="flex items-center justify-between gap-3 text-[14px] text-cs-text"><span className="inline-flex items-center gap-2"><Icon name="file" size={16}/>Dịch vụ ({data.serviceItems.length} hạng mục)</span><b>{formatMoney(sum(data.serviceItems))}</b></p>
                         <p className="flex items-center justify-between gap-3 text-[14px] text-cs-text"><span className="inline-flex items-center gap-2"><Icon name="box" size={16}/>Phụ tùng ({data.partItems.length} hạng mục)</span><b>{formatMoney(sum(data.partItems))}</b></p>
+                        {(order.invoice.voucher_snapshot || order.invoice.voucher_code) && <p className="flex items-center justify-between gap-3 text-[14px] text-cs-text"><span>Voucher</span><b>{order.invoice.voucher_snapshot?.name ?? order.invoice.voucher_snapshot?.code ?? order.invoice.voucher_code}</b></p>}
                         {Number(order.invoice.discount_amount ?? 0) > 0 && <p className="flex items-center justify-between gap-3 text-[14px] text-cs-text"><span>Giảm trừ</span><b>-{formatMoney(order.invoice.discount_amount)}</b></p>}
                         <div className="flex items-center justify-between gap-3 border-t border-cs-accent/20 pt-3">
                           <span className="text-[17px] font-extrabold text-cs-text">Tổng thanh toán</span>
@@ -321,6 +323,7 @@ export default function ServiceDetailModal({ orderId, onClose }: { orderId: numb
                     <p className="text-[15px] text-cs-text">Hóa đơn <b className="font-mono">{order.invoice.invoice_code}</b></p>
                     <StatusBadge domain="invoice" status={order.invoice.status} audience="customer"/>
                   </div>
+                  {(order.invoice.voucher_snapshot || order.invoice.voucher_code) && <p className="text-[14px] text-cs-text-2">Voucher: <b className="text-cs-text">{order.invoice.voucher_snapshot?.name ?? order.invoice.voucher_snapshot?.code ?? order.invoice.voucher_code}</b></p>}
                   <LineItemsTable
                     items={data.invoiceItems.map((it) => ({ id: it.id, label: it.description || (isPart(it) ? "Phụ tùng" : "Dịch vụ"), kind: isPart(it) ? "Phụ tùng" : "Dịch vụ", quantity: Number(it.quantity), unitPrice: formatMoney(it.unit_price), amount: formatMoney(it.amount) }))}
                     discount={Number(order.invoice.discount_amount ?? 0) > 0 ? formatMoney(order.invoice.discount_amount) : null}

@@ -1,5 +1,6 @@
 import { fetchApi } from "./api";
 import { query, type Paged } from "./adminApi";
+import type { VoucherSnapshot } from "./voucherService";
 
 type Customer = { id: number; full_name: string; phone: string | null };
 type Service = { id: number; name: string };
@@ -17,7 +18,14 @@ export type HistoryVehicle = {
 
 export type HistoryVehicleRow = HistoryVehicle & { visit_count: number; last_completed_at: string | null };
 
-type Invoice = { id: number; invoice_code: string; total_amount: string; status: string };
+type Invoice = {
+  id: number;
+  invoice_code: string;
+  total_amount: string;
+  status: string;
+  voucher_code?: string | null;
+  voucher_snapshot?: VoucherSnapshot | null;
+};
 export type HistoryOrder = {
   id: number;
   repair_order_code: string;
@@ -45,6 +53,8 @@ export type HistoryOrderDetail = HistoryOrder & {
   invoice: (Invoice & {
     subtotal: string;
     discount_amount: string;
+    voucher_code?: string | null;
+    voucher_snapshot?: VoucherSnapshot | null;
     items: { id: number; description: string; quantity: number; amount: string }[];
   }) | null;
 };

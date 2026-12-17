@@ -84,6 +84,7 @@ export default function InvoicesPage() {
                   <DocumentHeader brand={order.vehicle?.model?.brand?.name} code={invoice.invoice_code} title={getVehicleName(order.vehicle)}
                     meta={`${order.vehicle?.license_plate ?? "Chưa có biển số"} · Phiếu sửa chữa ${order.repair_order_code} · Lập ngày ${formatDate(invoiceIssuedAt(row))}`}
                     badge={<StatusBadge domain="invoice" status={invoice.status} audience="customer"/>}/>
+                  {(invoice.voucher_snapshot || invoice.voucher_code) && <p className="mt-2 text-[13px] text-cs-text-2">Voucher: <b className="text-cs-text">{invoice.voucher_snapshot?.name ?? invoice.voucher_snapshot?.code ?? invoice.voucher_code}</b>{Number(invoice.discount_amount ?? 0) > 0 && <> · Giảm {formatMoney(invoice.discount_amount)}</>}</p>}
                   <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-cs-border pt-4">
                     <div className="min-w-48">
                       <p className="text-[13px] font-semibold text-cs-muted">{payable ? "Còn phải trả" : "Tổng tiền"}</p>
@@ -123,6 +124,7 @@ export default function InvoicesPage() {
               <SectionLabel>Hạng mục</SectionLabel>
               <LineItemsTable items={invoiceLineItems(selected.invoice)} discount={invoiceDiscount(selected.invoice)} total={formatMoney(selected.invoice.total_amount)}/>
             </div>
+            {(selected.invoice.voucher_snapshot || selected.invoice.voucher_code) && <p className="rounded-xl bg-cs-surface-2 px-4 py-3 text-[14px] text-cs-text-2">Voucher trên hóa đơn: <b className="text-cs-text">{selected.invoice.voucher_snapshot?.name ?? selected.invoice.voucher_snapshot?.code ?? selected.invoice.voucher_code}</b></p>}
             <div>
               <SectionLabel>Lịch sử thanh toán</SectionLabel>
               <PaymentHistory payments={paymentHistoryItems(selected.invoice)}/>

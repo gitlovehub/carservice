@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ErrorState, LoadingState } from '../../components/ui/States';
 import { ReferenceBottomStrip } from './ReferenceShell';
-import { fetchApi } from '../../services/api';
 import { RatingStars } from '../../components/ui/Rating';
 import { byPopularity, money, type Service } from './serviceDisplay';
 import { guideSlugOf } from './serviceGuides';
+import { useApi } from './publicData';
 import { GarageContact, HomeFaq, MaintenancePackages, SymptomChecker, TrustBanner } from './HomeSections';
 
 // 3 danh mục chủ lực trên trang chủ — `category` phải trùng tên danh mục trong Admin → Danh mục dịch vụ.
@@ -20,9 +21,13 @@ const featuredGroups = [
 ];
 const fold=(s:string|null|undefined)=>(s??'').normalize('NFC').trim().toLowerCase();
 function FeaturedServices(){
- const [items,setItems]=useState<Service[]>([]);
- useEffect(()=>{let alive=true;fetchApi<Service[]|{data:Service[]}>('/services').then(r=>{if(alive)setItems(Array.isArray(r)?r:Array.isArray(r?.data)?r.data:[])}).catch(()=>{});return()=>{alive=false}},[]);
- return <div className="v3ref-feature3-grid">{featuredGroups.map(g=>{
+ const res = useApi<Service[]|{data:Service[]}>('/services');
+ const raw = res.data;
+ const items = Array.isArray(raw)?raw:Array.isArray(raw?.data)?raw.data:[];
+ return <>
+  {res.status==='loading'&&!raw&&<p role="status" className="mb-3 text-sm text-cs-muted">Đang tải bảng giá dịch vụ…</p>}
+  {res.status==='error'&&<ErrorState compact description={res.error??'Không tải được danh sách dịch vụ.'} onRetry={res.reload}/>}
+  <div className="v3ref-feature3-grid">{featuredGroups.map(g=>{
    const matches=items.filter(s=>fold(s.category)===fold(g.category));
    const prices=matches.map(s=>Number(s.base_price??s.estimated_price)).filter(n=>Number.isFinite(n)&&n>0);
    // Dịch vụ phổ biến nhất của nhóm (theo số lần thực hiện thật).
@@ -33,7 +38,7 @@ function FeaturedServices(){
      <ul>{g.points.map(p=><li key={p}>{p}</li>)}</ul>
      <div className="v3ref-feature3-meta">{prices.length>0&&<strong>{money(Math.min(...prices))}</strong>}<Link to={guideSlugOf(g.category) ? `/services/${guideSlugOf(g.category)}` : `/services?category=${encodeURIComponent(g.category)}`}>Xem chi tiết</Link></div>
      <Link className="v3ref-feature3-book" to={primary?`/booking?service=${primary.id}`:'/booking'}>Đặt lịch ngay <span aria-hidden="true">→</span></Link>
-   </article>;})}</div>;
+   </article>;})}</div></>;
 }
 // Theo luồng thật: lịch hẹn (PENDING → CONFIRMED → CHECKED_IN) rồi phiếu sửa chữa
 // (INSPECTING → QUOTING/WAITING_APPROVAL → IN_PROGRESS/REVIEW_TEST → COMPLETED → HANDED_OVER).
@@ -102,11 +107,13 @@ export function ProcessSteps({ title = 'Quy trình đặt lịch đơn giản' }
  return <section className="v3ref-home-block"><div className="v3ref-section-head"><h2>{title}</h2></div><div className="v3ref-steps">{steps.map(([icon,name],i)=><div className="v3ref-step" key={i}><span className="v3ref-step-icon">{icon}</span><small className="v3ref-step-num">{i+1}</small><strong>{name}</strong></div>)}</div></section>;
 }
 export function CustomerReviews(){
- const [res,setRes]=useState<PublicReviewResponse|null>(null);
+ const reviewRes=useApi<PublicReviewResponse>('/reviews/featured');
+ const res=reviewRes.data;
  const perView=usePerView();const [page,setPage]=useState(0);
- useEffect(()=>{let alive=true;fetchApi<PublicReviewResponse>('/reviews/featured').then(r=>{if(alive)setRes(r)}).catch(()=>{});return()=>{alive=false}},[]);
  const touchX=useRef<number|null>(null);
  const list=res?.data??[];const pages=Math.max(1,Math.ceil(list.length/perView));const cur=Math.min(page,pages-1);
+ if(reviewRes.status==='loading'&&!res)return <section className="v3ref-home-block" aria-label="Đánh giá từ khách hàng"><LoadingState compact label="Đang tải đánh giá từ khách hàng…"/></section>;
+ if(reviewRes.status==='error'&&!res)return <section className="v3ref-home-block" aria-label="Đánh giá từ khách hàng"><ErrorState compact description={reviewRes.error??'Không tải được đánh giá từ khách hàng.'} onRetry={reviewRes.reload}/></section>;
  // Chưa có đánh giá nào thì ẩn hẳn section, không hiển thị nội dung giả.
  if(!res||list.length===0)return null;
  const go=(d:number)=>setPage((cur+d+pages)%pages);

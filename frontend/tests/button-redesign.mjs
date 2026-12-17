@@ -2,8 +2,12 @@
 // nút danger nền đặc chỉ trong hộp thoại xác nhận, các ánh xạ chính theo màn hình.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import { strict as assert } from 'node:assert';
+import vm from 'node:vm';
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
 
 const tokens = read('../src/styles/tokens.css');
 const buttons = read('../src/styles/buttons.css');
@@ -77,7 +81,29 @@ for (const needle of ['icon="send"', 'iconRight="arrow-right"', 'variant="tonal"
 const delivery = read('../src/pages/advisor/AdvisorDelivery.tsx');
 assert(delivery.includes('disabled={working || state !== "ready"}'), 'Bàn giao: nút chỉ bấm được khi đủ điều kiện');
 const adminDashboard = read('../src/pages/admin/AdminDashboard.tsx');
+<<<<<<< HEAD
+assert(adminDashboard.includes('StatCard') && adminDashboard.includes('<PeriodFilter period={period}'), 'Dashboard Admin: thẻ số liệu + bộ lọc kỳ dùng chung');
+const periodSource = read('../src/pages/admin/kit/period.ts');
+const periodModule = { exports: {} };
+const periodJavaScript = ts.transpileModule(periodSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+vm.runInNewContext(periodJavaScript, {
+  exports: periodModule.exports,
+  require: () => ({ useState: initial => [initial, () => {}] }),
+  Date,
+});
+const period = periodModule.exports;
+assert.deepEqual(JSON.parse(JSON.stringify(period.unitRange('month', '2026-12-17'))), { from: '2026-12-01', to: '2026-12-31' });
+assert.deepEqual(JSON.parse(JSON.stringify(period.unitRange('week', '2026-12-17'))), { from: '2026-12-14', to: '2026-12-20' });
+assert.deepEqual(JSON.parse(JSON.stringify(period.periodRange({ preset: 'custom', from: '2026-12-20', to: '2026-12-10' }))),
+  { date_from: '2026-12-10', date_to: '2026-12-20' });
+const periodFilter = read('../src/pages/admin/kit/PeriodFilter.tsx');
+assert.match(periodFilter, /change\(draft\.all \? \{ preset: "all", from: "", to: "" \} : \{ preset: "custom", from: draft\.from, to: draft\.to \}\)/,
+  'Bộ lọc chỉ áp dụng khoảng đã chọn và chuyển ngày vào tham số API');
+=======
 assert(adminDashboard.includes('<StatCard') && adminDashboard.includes('<PeriodFilter'), 'Dashboard Admin: thẻ số liệu + bộ chọn khoảng thời gian');
+>>>>>>> main
 const accounts = read('../src/pages/admin/Accounts.tsx');
 assert(accounts.includes('icon: "key"') && accounts.includes('icon: "lock", danger: true') && accounts.includes('variant="primary" icon="plus"'), 'Tài khoản: Đặt lại mật khẩu, Khóa (danger), Tạo tài khoản primary');
 

@@ -28,6 +28,7 @@ use App\Models\TechnicianProfile;
 use App\Models\UsedPart;
 use App\Models\Vehicle;
 use App\Models\VehicleHandover;
+use App\Models\VoucherRedemption;
 use App\Models\WorkItem;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -39,6 +40,7 @@ class RepairOrderService
         private readonly CustomerNotifier $notifier,
         private readonly PartRequestService $partRequests,
         private readonly WorkItemAssignmentService $workStaffing,
+        private readonly VoucherService $vouchers,
     ) {}
 
     /*
@@ -305,8 +307,13 @@ class RepairOrderService
         string $type = Quotation::TYPE_INITIAL,
         ?string $reason = null,
         bool $staysOvernight = false,
+        ?int $voucherId = null,
     ): Quotation {
         $this->assertAdvisor($advisor);
+
+        if ($type === Quotation::TYPE_SUPPLEMENT && $voucherId !== null) {
+            throw InvalidStatusTransitionException::because('Báo giá phát sinh không áp dụng voucher.');
+        }
 
         $parentId = null;
         if ($type === Quotation::TYPE_SUPPLEMENT) {
@@ -338,8 +345,22 @@ class RepairOrderService
         $recommendedPartIds = $type === Quotation::TYPE_SUPPLEMENT ? null : $this->recommendedPartIds($ro);
         $serviceIdsOnOrder = $this->serviceIdsOnOrder($ro);
 
-        return DB::transaction(function () use ($ro, $advisor, $itemsInput, $discountAmount, $validUntil, $recommendedPartIds, $serviceIdsOnOrder, $type, $reason, $parentId, $staysOvernight) {
+        return DB::transaction(function () use ($ro, $advisor, $itemsInput, $discountAmount, $validUntil, $recommendedPartIds, $serviceIdsOnOrder, $type, $reason, $parentId, $staysOvernight, $voucherId) {
             $nextVersion = (int) $ro->quotations()->max('version') + 1;
+
+            if ($type === Quotation::TYPE_INITIAL) {
+                $replaced = Quotation::query()
+                    ->where('repair_order_id', $ro->id)
+                    ->where('type', Quotation::TYPE_INITIAL)
+                    ->whereIn('status', [Quotation::DRAFT, Quotation::SENT, Quotation::APPROVED, Quotation::PARTIALLY_APPROVED])
+                    ->lockForUpdate()
+                    ->get();
+                foreach ($replaced as $oldQuotation) {
+                    $this->vouchers->release($oldQuotation, VoucherRedemption::REASON_REPLACED);
+                    $oldQuotation->status = Quotation::CANCELLED;
+                    $oldQuotation->save();
+                }
+            }
 
             $quotation = Quotation::create([
                 'quotation_code' => $this->generateCode('QT'),
@@ -357,6 +378,7 @@ class RepairOrderService
 
             $this->addQuotationItems($quotation, $itemsInput, $recommendedPartIds, $serviceIdsOnOrder);
             $quotation->recalculateTotals();
+            $this->vouchers->applyToDraft($quotation, $voucherId);
             $this->assertDiscountWithinSubtotal($quotation);
 
             return $quotation->load('items');
@@ -369,8 +391,14 @@ class RepairOrderService
      *
      * @param  list<array<string, mixed>>  $itemsInput
      */
-    public function updateDraftQuotation(Quotation $quotation, Employee $advisor, array $itemsInput, float $discountAmount = 0, ?bool $staysOvernight = null): Quotation
-    {
+    public function updateDraftQuotation(
+        Quotation $quotation,
+        Employee $advisor,
+        array $itemsInput,
+        float $discountAmount = 0,
+        ?bool $staysOvernight = null,
+        ?int $voucherId = null,
+    ): Quotation {
         $this->assertAdvisor($advisor);
         if ($quotation->status !== Quotation::DRAFT) {
             throw InvalidStatusTransitionException::because('Chỉ sửa được báo giá nháp (chưa gửi khách). Báo giá đã gửi cần lập báo giá mới.');
@@ -382,15 +410,22 @@ class RepairOrderService
         $recommendedPartIds = $quotation->type === Quotation::TYPE_SUPPLEMENT ? null : $this->recommendedPartIds($repairOrder);
         $serviceIdsOnOrder = $this->serviceIdsOnOrder($repairOrder);
 
-        return DB::transaction(function () use ($quotation, $itemsInput, $discountAmount, $recommendedPartIds, $serviceIdsOnOrder, $staysOvernight): Quotation {
+        return DB::transaction(function () use ($quotation, $itemsInput, $recommendedPartIds, $serviceIdsOnOrder, $staysOvernight, $voucherId): Quotation {
             $locked = Quotation::query()->lockForUpdate()->findOrFail($quotation->id);
             if ($locked->status !== Quotation::DRAFT) {
                 throw InvalidStatusTransitionException::because('Báo giá vừa được gửi khách, không sửa được nữa.');
             }
             $locked->items()->delete();
-            $locked->update(['discount_amount' => $discountAmount, 'stays_overnight' => $staysOvernight ?? $locked->stays_overnight]);
+            $locked->update([
+                'discount_amount' => 0,
+                'voucher_id' => null,
+                'voucher_code' => null,
+                'voucher_snapshot' => null,
+                'stays_overnight' => $staysOvernight ?? $locked->stays_overnight,
+            ]);
             $this->addQuotationItems($locked, $itemsInput, $recommendedPartIds, $serviceIdsOnOrder);
             $locked->recalculateTotals();
+            $this->vouchers->applyToDraft($locked, $voucherId);
             $this->assertDiscountWithinSubtotal($locked);
 
             return $locked->load('items');
@@ -584,6 +619,7 @@ class RepairOrderService
         }
 
         return DB::transaction(function () use ($quotation, $actor) {
+            $quotation = $this->vouchers->holdOnSend($quotation);
             $quotation->status = Quotation::SENT;
             $quotation->save();
 
@@ -633,6 +669,11 @@ class RepairOrderService
                 default => Quotation::PARTIALLY_APPROVED,
             };
             $quotation->customer_response_at = now();
+            if (in_array($quotation->status, [Quotation::APPROVED, Quotation::PARTIALLY_APPROVED], true)) {
+                $this->vouchers->reacquireIfLapsed($quotation);
+            } elseif ($quotation->status === Quotation::REJECTED) {
+                $this->vouchers->release($quotation, VoucherRedemption::REASON_REJECTED);
+            }
             $quotation->save();
 
             // P3: phát sinh được duyệt (khách trả lời hết) → tạo công việc cho dịch vụ được đồng ý.
@@ -894,6 +935,19 @@ class RepairOrderService
 
         $ro = DB::transaction(function () use ($ro, $reason, $actor, $note): RepairOrder {
             $ro = RepairOrder::query()->lockForUpdate()->findOrFail($ro->id);
+            $quotations = $ro->quotations()->lockForUpdate()->get();
+            foreach ($quotations as $quotation) {
+                $this->vouchers->release($quotation, VoucherRedemption::REASON_REPAIR_ORDER_CLOSED);
+                if (in_array($quotation->status, [
+                    Quotation::DRAFT,
+                    Quotation::SENT,
+                    Quotation::APPROVED,
+                    Quotation::PARTIALLY_APPROVED,
+                ], true)) {
+                    $quotation->status = Quotation::CANCELLED;
+                    $quotation->save();
+                }
+            }
             $ro->close_reason = $reason;
             $this->transition($ro, RepairOrder::CLOSED, $actor, $note);
             $this->workStaffing->closeOrder($ro, $actor, $note);
@@ -928,7 +982,7 @@ class RepairOrderService
             ]);
 
             // Báo giá gốc đang hiệu lực + phát sinh đã duyệt (P3). Không gộp bản báo giá lại cũ (P0).
-            $quotation = $ro->latestQuotation;
+            $quotation = $ro->latestQuotation()->first();
             $approvedItems = QuotationItem::query()
                 ->whereIn('quotation_id', $ro->billableQuotationIds())
                 ->where('is_approved', true)
@@ -949,11 +1003,21 @@ class RepairOrderService
             }
 
             $subtotal = (float) $invoice->items()->sum('amount');
-            // Khách chỉ duyệt một phần: giảm giá không vượt quá tiền các hạng mục được duyệt → tổng hoá đơn không âm.
-            $invoice->discount_amount = min((float) ($quotation?->discount_amount ?? 0), $subtotal);
+            $approvedInitialSubtotal = $quotation
+                ? (float) $quotation->items()->where('is_approved', true)->sum('amount')
+                : 0;
+            $invoice->discount_amount = $quotation?->discountForApproved($approvedInitialSubtotal) ?? 0;
             $invoice->subtotal = $subtotal;
             $invoice->total_amount = $subtotal - $invoice->discount_amount;
+            if ($quotation?->voucher_snapshot !== null) {
+                $invoice->voucher_id = $quotation->voucher_id;
+                $invoice->voucher_code = $quotation->voucher_code;
+                $invoice->voucher_snapshot = $quotation->voucher_snapshot;
+            }
             $invoice->save();
+            if ($quotation) {
+                $this->vouchers->consumeOnInvoice($quotation, $invoice);
+            }
             $this->notifier->invoiceIssued($ro, (float) $invoice->total_amount);
 
             return $invoice->load('items');

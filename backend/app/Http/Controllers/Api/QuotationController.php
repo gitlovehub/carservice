@@ -59,6 +59,9 @@ class QuotationController extends Controller
                 'repairOrder.vehicle.model.brand:id,name',
             ])
             ->withCount('items')
+            ->withSum([
+                'items as approved_items_subtotal' => fn ($query) => $query->where('is_approved', true),
+            ], 'amount')
             ->when($statuses, fn ($q) => $q->whereIn('status', $statuses))
             ->latest()->latest('id')
             ->paginate($filters['per_page'] ?? 20);
@@ -78,7 +81,7 @@ class QuotationController extends Controller
         $this->authorize('update', $repairOrder);
 
         $data = $request->validate([
-            'discount_amount' => ['nullable', 'numeric', 'min:0'],
+            'voucher_id' => ['nullable', 'integer', 'exists:vouchers,id'],
             'valid_until' => ['nullable', 'date'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.item_type' => ['required', 'string', 'in:SERVICE,PART'],
@@ -92,13 +95,17 @@ class QuotationController extends Controller
             'type' => ['nullable', 'string', 'in:'.Quotation::TYPE_INITIAL.','.Quotation::TYPE_SUPPLEMENT],
             'reason' => ['nullable', 'string', 'max:1000', 'required_if:type,'.Quotation::TYPE_SUPPLEMENT],
             'stays_overnight' => ['sometimes', 'boolean'],
+        ], [
+            'voucher_id.integer' => 'Voucher không hợp lệ.',
+            'voucher_id.exists' => 'Voucher không tồn tại.',
         ]);
 
         $advisor = $request->user()->employee;
 
         $quotation = $this->service->createQuotation(
-            $repairOrder, $advisor, $data['items'], $data['discount_amount'] ?? 0, $data['valid_until'] ?? null,
-            $data['type'] ?? Quotation::TYPE_INITIAL, $data['reason'] ?? null, (bool) ($data['stays_overnight'] ?? false),
+            $repairOrder, $advisor, $data['items'], 0, $data['valid_until'] ?? null,
+            $data['type'] ?? Quotation::TYPE_INITIAL, $data['reason'] ?? null,
+            (bool) ($data['stays_overnight'] ?? false), $data['voucher_id'] ?? null,
         );
 
         return response()->json($quotation, 201);
@@ -112,6 +119,9 @@ class QuotationController extends Controller
         $data = $request->validate([
             'service_ids' => ['required', 'array', 'min:1', 'max:10'],
             'service_ids.*' => ['integer', 'distinct', 'exists:services,id'],
+            'voucher_id' => ['prohibited'],
+        ], [
+            'voucher_id.prohibited' => 'Báo giá nhanh không áp dụng voucher.',
         ]);
         $advisor = $request->user()->employee;
         abort_if($advisor === null, 403);
@@ -119,12 +129,12 @@ class QuotationController extends Controller
         return response()->json($this->service->createQuickQuotation($repairOrder, $advisor, $data['service_ids'], $request->user()), 201);
     }
 
-    /** PUT /quotations/{id} — sửa báo giá nháp (thay dòng + giảm giá). Đã gửi khách thì không sửa. */
+    /** PUT /quotations/{id} — sửa báo giá nháp và voucher. Đã gửi khách thì không sửa. */
     public function update(Request $request, Quotation $quotation): JsonResponse
     {
         $this->authorize('update', $quotation);
         $data = $request->validate([
-            'discount_amount' => ['nullable', 'numeric', 'min:0'],
+            'voucher_id' => ['nullable', 'integer', 'exists:vouchers,id'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.item_type' => ['required', 'string', 'in:SERVICE,PART'],
             'items.*.service_id' => ['nullable', 'integer', 'exists:services,id', 'required_if:items.*.item_type,SERVICE'],
@@ -134,13 +144,17 @@ class QuotationController extends Controller
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             ...self::REQUIRED_RULES,
             'stays_overnight' => ['sometimes', 'boolean'],
+        ], [
+            'voucher_id.integer' => 'Voucher không hợp lệ.',
+            'voucher_id.exists' => 'Voucher không tồn tại.',
         ]);
         $advisor = $request->user()->employee;
         abort_if($advisor === null, 403);
 
         return response()->json($this->service->updateDraftQuotation(
-            $quotation, $advisor, $data['items'], (float) ($data['discount_amount'] ?? 0),
+            $quotation, $advisor, $data['items'], 0,
             array_key_exists('stays_overnight', $data) ? (bool) $data['stays_overnight'] : null,
+            $data['voucher_id'] ?? null,
         ));
     }
 

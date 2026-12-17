@@ -1,6 +1,6 @@
 import { useEffect,useMemo,useRef,useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { fetchApi } from '../../services/api';
+import { EmptyState, ErrorState, LoadingState } from '../../components/ui';
 import { bookingLinkFor, useServicePicks } from '../../services/servicePicks';
 import { ReferenceBanner,ReferenceBottomStrip } from './ReferenceShell';
 import ServicePicksBar from './ServicePicksBar';
@@ -16,7 +16,6 @@ function ServicePhoto({ service }: { service: Service }) {
 import { MaintenancePackageSlider } from './HomeSections';
 import { useApi } from './publicData';
 import { Icon, type IconName } from '../../components/ui/Icon';
-import { userErrorMessage } from '../../services/apiError';
 
 const PAGE_SIZE=6;
 const ALL='Tất cả dịch vụ';
@@ -44,7 +43,11 @@ const time=(s:Service)=>s.created_at?new Date(s.created_at).getTime():0;
 
 export default function ReferenceServices(){
  const [searchParams,setSearchParams] = useSearchParams();
- const [items,setItems]=useState<Service[]>([]);const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [retry,setRetry]=useState(0);
+ const servicesResult=useApi<Service[]|{data:Service[]}>('/services');
+ const serviceResponse=servicesResult.data;
+ const items=useMemo(()=>Array.isArray(serviceResponse)?serviceResponse:serviceResponse?.data??[],[serviceResponse]);
+ const loading=servicesResult.status==='loading'&&!serviceResponse;
+ const error=servicesResult.status==='error'?servicesResult.error:'';
  const listTop=useRef<HTMLDivElement>(null);
  // Bộ lọc đọc thẳng từ URL (?search, category, price, sort, page) — URL là nguồn duy nhất, gửi link vẫn giữ nguyên lựa chọn.
  const query=searchParams.get('search')||'';const category=searchParams.get('category')||ALL;
@@ -62,9 +65,13 @@ export default function ReferenceServices(){
   const timer=window.setTimeout(()=>setSearchParams(prev=>{const copy=new URLSearchParams(prev);if(next)copy.set('search',next);else copy.delete('search');copy.delete('page');return copy},{replace:true}),300);
   return()=>window.clearTimeout(timer);
  },[draft,query,setSearchParams]);
+<<<<<<< HEAD
+=======
  useEffect(()=>{let alive=true;fetchApi<Service[]|{data:Service[]}>('/services').then(r=>{if(alive)setItems(Array.isArray(r)?r:Array.isArray(r?.data)?r.data:[])}).catch(e=>{if(alive)setError(userErrorMessage(e, 'Không tải được danh mục dịch vụ'))}).finally(()=>{if(alive)setLoading(false)});return()=>{alive=false}},[retry]);
+>>>>>>> main
  // Danh mục + icon do admin chọn (/service-categories, theo thứ tự admin). Lỗi API → suy từ danh sách dịch vụ, icon mặc định.
- const apiCategories=useApi<{data:{id:number;name:string;icon:string;services_count:number}[]}>('/service-categories')?.data;
+ const categoryResult=useApi<{data:{id:number;name:string;icon:string;services_count:number}[]}>('/service-categories');
+ const apiCategories=categoryResult.data?.data;
  const categories=useMemo(()=>{
   const list=apiCategories&&apiCategories.length>0
    ?apiCategories.map(c=>({name:c.name,icon:c.icon as IconName,count:c.services_count}))
@@ -102,7 +109,12 @@ export default function ReferenceServices(){
     <input type="search" aria-label="Tìm dịch vụ" placeholder="Tìm kiếm dịch vụ (ví dụ: thay dầu, bảo dưỡng...)" value={draft} onChange={e=>setDraft(e.target.value)}/></label>
   </div>
  </div>
- <div className="v3ref-container v3ref-two-col"><aside className="v3ref-filter-sidebar" aria-label="Danh mục dịch vụ">{categories.map(c=><button key={c.name} className={c.name===category?'active':''} aria-pressed={c.name===category} onClick={()=>setCategory(c.name)}><span className="v3ref-sv-cat-icon"><Icon name={c.icon} size={15}/></span><span className="v3ref-sv-cat-name">{c.name}</span><small className="v3ref-sv-cat-count">{c.count}</small></button>)}</aside>
+ <div className="v3ref-container v3ref-two-col"><aside className="v3ref-filter-sidebar" aria-label="Danh mục dịch vụ">
+  {categoryResult.status==='loading'&&<p role="status">Đang tải danh mục…</p>}
+  {categoryResult.status==='error'&&<ErrorState compact description={categoryResult.error??'Không tải được danh mục dịch vụ.'} onRetry={categoryResult.reload}/>}
+  {categories.map(c=><button key={c.name} className={c.name===category?'active':''} aria-pressed={c.name===category} onClick={()=>setCategory(c.name)}><span className="v3ref-sv-cat-icon"><Icon name={c.icon} size={15}/></span><span className="v3ref-sv-cat-name">{c.name}</span><small className="v3ref-sv-cat-count">{c.count}</small></button>)}
+  {categoryResult.status==='success'&&apiCategories?.length===0&&items.length===0&&<p>Chưa có danh mục dịch vụ.</p>}
+ </aside>
  <section className="v3ref-list-content">
   <div className="v3ref-sv-toolbar">
    <label><span>Khoảng giá</span><select value={price} onChange={e=>setParam('price',e.target.value,'')}>{PRICE_RANGES.map(r=><option key={r.value} value={r.value}>{r.label}</option>)}</select></label>
@@ -110,7 +122,12 @@ export default function ReferenceServices(){
    {filtersOn&&<button type="button" className="v3ref-sv-clear" onClick={()=>setSearchParams(prev=>{const c=new URLSearchParams(prev);['search','price','sort','page'].forEach(k=>c.delete(k));return c},{replace:true})}>Xoá bộ lọc</button>}
    {!loading&&!error&&filtered.length>0&&<small className="v3ref-sv-count">Hiển thị {(page-1)*PAGE_SIZE+1}–{Math.min(page*PAGE_SIZE,filtered.length)} / {filtered.length} dịch vụ</small>}
   </div>
+<<<<<<< HEAD
+ {loading?<LoadingState label="Đang tải danh mục dịch vụ…"/>:error&&!serviceResponse?<ErrorState description={error} onRetry={servicesResult.reload}/>:<>{error&&<ErrorState compact description={error} onRetry={servicesResult.reload}/>}
+ {filtered.length===0?<EmptyState compact icon="wrench" title={query||price||sort?'Không có dịch vụ phù hợp với bộ lọc.':'Chưa có dịch vụ'}/>:<div className="v3ref-service-grid">{shown.map(service=>{
+=======
  {loading?<p className="v3ref-empty">Đang tải danh mục dịch vụ…</p>:error?<div className="v3ref-empty" role="alert">{error}<br/><button onClick={()=>{setLoading(true);setError('');setRetry(v=>v+1)}}>Thử tải lại</button></div>:filtered.length===0?<p className="v3ref-empty">Không có dịch vụ phù hợp với bộ lọc.</p>:<div className="v3ref-service-grid">{shown.map(service=>{
+>>>>>>> main
   // Không còn ô tick (PO 18/11): bấm "Đặt lịch" để thêm dịch vụ vào lựa chọn rồi sang đặt lịch.
   const on=picks.ids.includes(service.id);
   return <article className={`v3ref-service-card ${on?'ring-2 ring-[#e11d2e]':''}`} key={service.id}><ServicePhoto service={service}/><div className="v3ref-card-body">
@@ -119,8 +136,8 @@ export default function ReferenceServices(){
    <div className="v3ref-card-bottom"><strong>{money(service.base_price??service.estimated_price)}</strong>
     {/* Đặt lịch ngay dịch vụ này: thêm vào lựa chọn rồi sang đặt lịch cùng các dịch vụ đã chọn khác. */}
     <Link to={bookingLinkFor({...picks,ids:[...new Set([...picks.ids,service.id])]})} onClick={()=>{if(!on)toggle(service.id)}}>Đặt lịch →</Link></div>
-  </div></article>;})}</div>}
- {!loading&&!error&&pages>1&&<nav className="v3ref-sv-pages" aria-label="Phân trang dịch vụ">
+  </div></article>;})}</div>}</>}
+ {!loading&&!!serviceResponse&&pages>1&&<nav className="v3ref-sv-pages" aria-label="Phân trang dịch vụ">
   <button type="button" onClick={()=>goPage(page-1)} disabled={page===1} aria-label="Trang trước">‹</button>
   {Array.from({length:pages},(_,k)=>k+1).map(p=><button type="button" key={p} className={p===page?'active':''} aria-current={p===page?'page':undefined} onClick={()=>goPage(p)}>{p}</button>)}
   <button type="button" onClick={()=>goPage(page+1)} disabled={page===pages} aria-label="Trang sau">›</button>

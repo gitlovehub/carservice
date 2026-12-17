@@ -118,6 +118,7 @@ export default function Invoices() {
           </tbody>
         </table>
         <dl className="mt-3 flex flex-col gap-1.5 rounded-control bg-cs-surface-2 p-3 text-small">
+          {(selected.voucher_snapshot || selected.voucher_code) && <div className="flex justify-between gap-3"><dt className="text-cs-muted">Voucher</dt><dd className="text-right font-medium">{selected.voucher_snapshot?.name ?? selected.voucher_snapshot?.code ?? selected.voucher_code}</dd></div>}
           {selected.discount > 0 && <>
             <div className="flex justify-between"><dt className="text-cs-muted">Tạm tính</dt><dd className="tabular-nums">{vnd(selected.subtotal)}</dd></div>
             <div className="flex justify-between"><dt className="text-cs-muted">Giảm giá</dt><dd className="tabular-nums">−{vnd(selected.discount)}</dd></div>

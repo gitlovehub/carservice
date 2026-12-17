@@ -303,6 +303,7 @@ function BillingPreview({ id, onChanged }: { id: number; onChanged: () => void }
           <dl className="adv-quote-total">
             <div><dt>Tổng tiền dịch vụ</dt><dd>{formatVnd(serviceTotal)}</dd></div>
             <div><dt>Tổng tiền phụ tùng</dt><dd>{formatVnd(partTotal)}</dd></div>
+            {(invoice.voucher_snapshot || invoice.voucher_code) && <div><dt>Voucher</dt><dd>{invoice.voucher_snapshot?.name ?? invoice.voucher_snapshot?.code ?? invoice.voucher_code}</dd></div>}
             {toNumber(invoice.discount_amount) > 0 && <div><dt>Giảm giá</dt><dd>−{formatVnd(invoice.discount_amount)}</dd></div>}
             {paid > 0 && <div><dt>Đã thu</dt><dd className="text-success-fg">{formatVnd(paid)}</dd></div>}
             <div className="adv-quote-grand"><dt>{paid > 0 && remaining > 0 ? "Còn phải thu" : "Tổng thanh toán"}</dt><dd className="text-danger">{formatVnd(paid > 0 && remaining > 0 ? remaining : invoice.total_amount)}</dd></div>
@@ -321,6 +322,7 @@ function BillingPreview({ id, onChanged }: { id: number; onChanged: () => void }
       {tab === "invoice" && <dl className="grid gap-4 rounded-xl border border-cs-border p-4 text-small sm:grid-cols-2">
         <div><dt className="text-caption text-cs-muted">Số hoá đơn</dt><dd className="mt-1 font-semibold text-cs-text">{invoice.invoice_code}</dd></div>
         <div><dt className="text-caption text-cs-muted">Ngày lập</dt><dd className="mt-1 tabular-nums text-cs-text">{fullDayTime(invoice.created_at)}</dd></div>
+        {(invoice.voucher_snapshot || invoice.voucher_code) && <div><dt className="text-caption text-cs-muted">Voucher</dt><dd className="mt-1 font-semibold text-cs-text">{invoice.voucher_snapshot?.name ?? invoice.voucher_snapshot?.code ?? invoice.voucher_code}</dd></div>}
         <div><dt className="text-caption text-cs-muted">Tổng hoá đơn</dt><dd className="mt-1 font-semibold tabular-nums text-cs-text">{formatVnd(invoice.total_amount)}</dd></div>
         <div><dt className="text-caption text-cs-muted">Đã thu / còn lại</dt><dd className="mt-1 tabular-nums text-cs-text">{formatVnd(paid)} / {formatVnd(remaining)}</dd></div>
       </dl>}

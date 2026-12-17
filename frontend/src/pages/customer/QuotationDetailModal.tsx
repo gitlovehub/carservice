@@ -38,6 +38,8 @@ export function QuotationDetailModal({ row, onClose, onResponded }: { row: Quota
   const chosenCount = rejectsRequired ? 0 : items.filter((item) => selectedItems[item.id]).length;
   const chosenTotal = !rejectsRequired ? selectedItemsTotal(row.quotation, selectedItems) : 0;
   const discount = Number(row.quotation.discount_amount ?? 0);
+  const approvedDiscount = Number(row.quotation.approved_discount ?? 0);
+  const voucherLabel = row.quotation.voucher_snapshot?.name ?? row.quotation.voucher_snapshot?.code ?? row.quotation.voucher_code;
 
   const toggleItem = (id: number) => setPicks((prev) => ({ ...prev, [id]: !selectedItems[id] }));
   const selectAll = (value: boolean) => setPicks(Object.fromEntries(items.map((item) => [item.id, value])));
@@ -73,6 +75,7 @@ export function QuotationDetailModal({ row, onClose, onResponded }: { row: Quota
     <div className="space-y-4 p-5 sm:p-6">
       {row.quotation.type === "SUPPLEMENT" && <p className="rounded-xl bg-warning-soft px-4 py-3 text-[14px] text-warning-fg"><strong>Phát sinh trong lúc sửa</strong>{row.quotation.reason ? `: ${row.quotation.reason}` : ""}.</p>}
       {row.quotation.stays_overnight && <p className="flex items-start gap-2 rounded-xl bg-warning-soft px-4 py-3 text-[14px] text-warning-fg"><Icon name="moon" size={16} className="mt-0.5 shrink-0"/><span><strong>Xe cần lưu xưởng qua đêm</strong> để hoàn thành các hạng mục này. Gara không tính thêm phí lưu xe.</span></p>}
+      {voucherLabel && <p className="rounded-xl border border-cs-border px-4 py-3 text-[14px] text-cs-text-2">Voucher: <strong className="text-cs-text">{voucherLabel}</strong></p>}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionLabel>{isPending ? `Chọn hạng mục đồng ý làm (${chosenCount}/${items.length})` : "Hạng mục & phản hồi của bạn"}</SectionLabel>
@@ -112,11 +115,12 @@ export function QuotationDetailModal({ row, onClose, onResponded }: { row: Quota
       {/* Tổng: khi đang duyệt = tổng các mục đã chọn; sau phản hồi = tổng gara chốt (đã gồm giảm trừ). */}
       <dl className="space-y-1.5 rounded-xl bg-cs-surface-2 px-4 py-3">
         {isPending ? <>
-          <div className="flex items-center justify-between"><dt className="text-[14px] font-semibold text-cs-muted">Tổng các hạng mục đã chọn</dt><dd className="text-[20px] font-extrabold tabular-nums text-cs-text">{formatMoney(chosenTotal)}</dd></div>
-          {discount > 0 && <p className="text-[12px] text-cs-muted">Chưa gồm giảm trừ {formatMoney(discount)} — số tiền cuối cùng ghi trên hóa đơn.</p>}
+          <div className="flex items-center justify-between"><dt className="text-[14px] font-semibold text-cs-muted">Tạm tính hạng mục đã chọn (chưa áp dụng voucher)</dt><dd className="text-[20px] font-extrabold tabular-nums text-cs-text">{formatMoney(chosenTotal)}</dd></div>
+          {discount > 0 && <p className="text-[12px] text-cs-muted">Báo giá có mức giảm {formatMoney(discount)}; khi bạn gửi phản hồi, backend sẽ tính mức giảm chính thức theo các hạng mục được duyệt.</p>}
         </> : <>
-          {discount > 0 && <div className="flex items-center justify-between text-[14px]"><dt className="text-cs-muted">Giảm trừ</dt><dd className="font-semibold text-cs-accent-text">-{formatMoney(discount)}</dd></div>}
+          {approvedDiscount > 0 && <div className="flex items-center justify-between text-[14px]"><dt className="text-cs-muted">Giảm trừ trên phần được duyệt</dt><dd className="font-semibold text-cs-accent-text">-{formatMoney(approvedDiscount)}</dd></div>}
           <div className="flex items-center justify-between"><dt className="text-[14px] font-semibold text-cs-muted">Tổng báo giá</dt><dd className="text-[20px] font-extrabold tabular-nums text-cs-text">{formatMoney(row.quotation.total_amount)}</dd></div>
+          {row.quotation.approved_net != null && <div className="flex items-center justify-between"><dt className="text-[14px] font-semibold text-cs-muted">Tổng sau giảm trên phần được duyệt</dt><dd className="text-[20px] font-extrabold tabular-nums text-cs-text">{formatMoney(row.quotation.approved_net)}</dd></div>}
         </>}
       </dl>
 

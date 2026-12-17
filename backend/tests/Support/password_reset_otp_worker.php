@@ -1,6 +1,6 @@
 <?php
 
-use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,7 +11,7 @@ $startedMarker = $argv[1];
 $releaseMarker = $argv[2];
 $requestData = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
 $application = require dirname(__DIR__, 2).DIRECTORY_SEPARATOR.'bootstrap'.DIRECTORY_SEPARATOR.'app.php';
-$kernel = $application->make(Kernel::class);
+$kernel = $application->make(HttpKernel::class);
 $kernel->bootstrap();
 
 $forUpdateCount = 0;

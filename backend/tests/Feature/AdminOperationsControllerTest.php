@@ -72,7 +72,7 @@ class AdminOperationsControllerTest extends TestCase
     public function test_endpoints_require_admin(): void
     {
         Sanctum::actingAs(Account::factory()->create(['role' => Account::ROLE_ADVISOR]));
-        foreach (['repair-orders', 'invoices', 'payments', 'reviews', 'audit-logs'] as $path) {
+        foreach (['repair-orders', 'invoices', 'invoices/1', 'payments', 'reviews', 'audit-logs'] as $path) {
             $this->getJson("/api/admin/{$path}")->assertForbidden();
         }
     }
@@ -127,6 +127,35 @@ class AdminOperationsControllerTest extends TestCase
         $detail = $this->getJson("/api/admin/invoices/{$paid->id}")->assertOk()->json('data');
         $this->assertSame('Bảo dưỡng', $detail['lines'][0]['name']);
         $this->assertSame('BANK_TRANSFER', $detail['payments'][0]['method']);
+        $paid->update([
+            'voucher_code' => 'ADMIN10',
+            'voucher_snapshot' => [
+                'code' => 'ADMIN10', 'name' => 'Giảm giá Admin', 'discount_type' => 'PERCENT',
+                'discount_value' => '10.00', 'max_discount_amount' => null, 'min_order_amount' => '0.00',
+            ],
+        ]);
+        $withName = $this->getJson("/api/admin/invoices/{$paid->id}")->assertOk()
+            ->assertJsonPath('data.voucher_code', 'ADMIN10')
+            ->assertJsonPath('data.voucher_snapshot.name', 'Giảm giá Admin')
+            ->json('data');
+        $this->assertSame('10.00', $withName['voucher_snapshot']['discount_value']);
+
+        $legacy = $this->invoice($this->order(RepairOrder::HANDED_OVER), 300_000, Invoice::PAID);
+        $legacy->update([
+            'voucher_code' => 'OLD10',
+            'voucher_snapshot' => [
+                'code' => 'OLD10', 'discount_type' => 'PERCENT', 'discount_value' => '10.00',
+                'max_discount_amount' => null, 'min_order_amount' => '0.00',
+            ],
+        ]);
+        $this->getJson("/api/admin/invoices/{$legacy->id}")->assertOk()
+            ->assertJsonPath('data.voucher_snapshot.code', 'OLD10')
+            ->assertJsonMissingPath('data.voucher_snapshot.name');
+
+        $withoutVoucher = $this->invoice($this->order(RepairOrder::HANDED_OVER), 200_000, Invoice::PAID);
+        $this->getJson("/api/admin/invoices/{$withoutVoucher->id}")->assertOk()
+            ->assertJsonPath('data.voucher_code', null)
+            ->assertJsonPath('data.voucher_snapshot', null);
 
         $this->getJson('/api/admin/payments')->assertJsonPath('meta.total', 2)->assertJsonPath('data.0.method', 'BANK_TRANSFER');
     }

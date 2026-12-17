@@ -1,5 +1,6 @@
 import { apiClient, fetchApi } from "./api";
 import { userErrorMessage } from "./apiError";
+import type { VoucherSnapshot } from "./voucherService";
 
 /** API thật của khu Admin (backend/app/Http/Controllers/Api/Admin*Controller.php). */
 
@@ -88,6 +89,8 @@ export type AdminPayment = {
   gateway_ref: string | null; bank_code: string | null; collector: string | null;
 };
 export type AdminInvoiceDetail = AdminInvoice & {
+  voucher_code: string | null;
+  voucher_snapshot: VoucherSnapshot | null;
   lines: Array<{ type: "SERVICE" | "PART"; name: string; quantity: number; price: number; amount: number }>;
   payments: AdminPayment[];
 };

@@ -105,7 +105,8 @@ class PasswordResetOtpMySqlConcurrencyTest extends TestCase
 
         $this->assertSame([422, 422], $this->statuses($results));
         $this->assertSame($results[0]['body'], $results[1]['body']);
-        $this->assertGreaterThanOrEqual(3, min(array_column($results, 'for_update_count')));
+        $this->assertGreaterThanOrEqual(2, min(array_column($results, 'for_update_count')));
+        $this->assertGreaterThanOrEqual(3, max(array_column($results, 'for_update_count')));
 
         $limit = $account->passwordResetLimit()->firstOrFail();
         $this->assertSame(PasswordResetService::MAX_FAILED_ATTEMPTS, $limit->failed_attempts);

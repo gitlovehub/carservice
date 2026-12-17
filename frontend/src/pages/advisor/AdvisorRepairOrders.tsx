@@ -235,8 +235,9 @@ function OrderPreview({ id }: { id: number }) {
   const next = nextAction(order);
   const quotation = latestQuotation(order);
   const supplementApproved = supplementQuotations(order).flatMap(q => q.items ?? []).filter(i => i.is_approved).reduce((sum, i) => sum + toNumber(i.amount), 0);
+  const quotationApproved = quotation && ["APPROVED", "PARTIALLY_APPROVED"].includes(quotation.status);
   const total = order.invoice ? { label: "Tổng hoá đơn", value: toNumber(order.invoice.total_amount) }
-    : quotation ? { label: "Tổng chi phí dự kiến", value: toNumber(quotation.total_amount) + supplementApproved } : null;
+    : quotation ? { label: quotationApproved ? "Khách đồng ý" : "Tổng chi phí dự kiến", value: toNumber(quotationApproved ? quotation.approved_net : quotation.total_amount) + supplementApproved } : null;
   const ctaLabel = next.tone === "wait" ? `Xem bước ${STEPS[next.step].label.toLowerCase()}`
     : ["Lập biên bản nhận xe", "Ghi kết quả kiểm tra", "Xử lý báo giá", "Cập nhật sửa chữa", order.invoice ? "Thu tiền & bàn giao" : "Lập hoá đơn"][next.step];
   const finished = next.tone === "done" || next.tone === "closed";
@@ -307,16 +308,24 @@ function OrderPreview({ id }: { id: number }) {
         {items.source === "inspection" && <p className="border-t border-cs-border px-4 py-2 text-caption text-cs-muted">Đề xuất sau chẩn đoán — chưa lập báo giá.</p>}
       </div> : <p className="rounded-xl border border-dashed border-cs-border px-4 py-8 text-center text-small text-cs-muted">Chưa có hạng mục. Hạng mục có sau khi kiểm tra xe và lập báo giá.</p>)}
 
-      {tab === "quote" && (order.quotations?.length ? <ul className="space-y-3">{[...order.quotations].reverse().map(q => <li key={q.id} className="rounded-xl border border-cs-border p-4">
+      {tab === "quote" && (order.quotations?.length ? <ul className="space-y-3">{[...order.quotations].reverse().map(q => {
+        const responded = (q.items ?? []).some(item => item.is_approved != null);
+        const voucherLabel = q.voucher_snapshot?.name ?? q.voucher_snapshot?.code ?? q.voucher_code;
+        return <li key={q.id} className="rounded-xl border border-cs-border p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="flex flex-wrap items-center gap-2"><b className="text-small text-cs-text">{q.quotation_code || `Báo giá #${q.id}`}</b>
             {q.type === "SUPPLEMENT" && <Badge tone="info">Phát sinh</Badge>}<StatusBadge domain="quotation" status={q.status}/></span>
-          <b className="tabular-nums text-cs-text">{formatVnd(q.total_amount)}</b>
+          <b className="tabular-nums text-cs-text">{formatVnd(responded ? q.approved_net : q.total_amount)}</b>
         </div>
+        {voucherLabel && <p className="mt-2 text-caption text-cs-muted">Voucher: {voucherLabel}</p>}
+        {responded
+          ? <p className="mt-1 text-caption text-cs-muted">Giảm trên phần được duyệt: {formatVnd(q.approved_discount)}</p>
+          : toNumber(q.discount_amount) > 0 && <p className="mt-1 text-caption text-cs-muted">Giảm giá: {formatVnd(q.discount_amount)}</p>}
         <ul className="mt-2 space-y-1 text-small text-cs-text-2">{(q.items ?? []).map(i => <li key={i.id} className="flex justify-between gap-3">
           <span className="min-w-0 truncate">{i.description || "Hạng mục"} × {i.quantity}</span><span className="shrink-0 tabular-nums">{formatVnd(i.amount)}</span>
         </li>)}</ul>
-      </li>)}</ul> : <p className="rounded-xl border border-dashed border-cs-border px-4 py-8 text-center text-small text-cs-muted">Chưa lập báo giá.</p>)}
+      </li>;
+      })}</ul> : <p className="rounded-xl border border-dashed border-cs-border px-4 py-8 text-center text-small text-cs-muted">Chưa lập báo giá.</p>)}
 
       {tab === "progress" && ((order.status_history ?? []).length ? <ol className="space-y-0">{(order.status_history ?? []).map((h, index, all) => <li key={h.id} className="relative pb-4 pl-6 last:pb-0">
         {index < all.length - 1 && <span className="absolute bottom-0 left-[5px] top-3 w-0.5 bg-cs-border" aria-hidden="true"/>}

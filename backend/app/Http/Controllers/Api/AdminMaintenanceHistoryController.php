@@ -94,7 +94,7 @@ class AdminMaintenanceHistoryController extends Controller
         $vehicle = Vehicle::withTrashed()->findOrFail($vehicle);
         $orders = $this->finishedOrders()->whereBelongsTo($vehicle);
 
-        $page = $orders->with('invoice:id,repair_order_id,invoice_code,total_amount,status')
+        $page = $orders->with('invoice:id,repair_order_id,invoice_code,total_amount,status,voucher_code,voucher_snapshot')
             ->orderByDesc('completed_at')->orderByDesc('id')
             ->paginate($filters['per_page'] ?? 10, page: $filters['page'] ?? 1)
             ->through(fn (RepairOrder $order) => $this->orderRow($order));
@@ -143,7 +143,10 @@ class AdminMaintenanceHistoryController extends Controller
                 'unit' => $part->part?->unit,
             ]),
             'invoice' => $invoice ? [
-                ...$invoice->only(['id', 'invoice_code', 'status', 'subtotal', 'discount_amount', 'total_amount']),
+                ...$invoice->only([
+                    'id', 'invoice_code', 'status', 'subtotal', 'discount_amount', 'total_amount',
+                    'voucher_code', 'voucher_snapshot',
+                ]),
                 'items' => $invoice->items->map(fn ($item) => $item->only([
                     'id', 'item_type', 'description', 'quantity', 'unit_price', 'amount',
                 ])),
@@ -179,7 +182,9 @@ class AdminMaintenanceHistoryController extends Controller
     {
         return [
             ...$order->only(['id', 'repair_order_code', 'status', 'mileage_received', 'received_at', 'completed_at', 'handed_over_at']),
-            'invoice' => $order->invoice?->only(['id', 'invoice_code', 'total_amount', 'status']),
+            'invoice' => $order->invoice?->only([
+                'id', 'invoice_code', 'total_amount', 'status', 'voucher_code', 'voucher_snapshot',
+            ]),
         ];
     }
 

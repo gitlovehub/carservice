@@ -127,7 +127,7 @@ function OrderSidebar({ order }: { order: WorkflowOrder }) {
     <section className={card}>
       <h2 className="text-subheading text-cs-text">Chi phí</h2>
       <dl className="mt-2 divide-y divide-cs-border">
-        <InfoRow label="Báo giá">{quotation ? <span className="inline-flex flex-wrap items-center justify-end gap-2">{formatVnd(quotation.total_amount)}<StatusBadge domain="quotation" status={quotation.status}/></span> : "Chưa lập"}</InfoRow>
+        <InfoRow label={quotation && ["APPROVED", "PARTIALLY_APPROVED"].includes(quotation.status) ? "Khách đồng ý" : "Báo giá"}>{quotation ? <span className="inline-flex flex-wrap items-center justify-end gap-2">{formatVnd(["APPROVED", "PARTIALLY_APPROVED"].includes(quotation.status) ? quotation.approved_net : quotation.total_amount)}<StatusBadge domain="quotation" status={quotation.status}/></span> : "Chưa lập"}</InfoRow>
         {supplements.length > 0 && <InfoRow label="Phát sinh đã duyệt">{formatVnd(supplementApproved)}</InfoRow>}
         {invoice && <>
           <InfoRow label="Hóa đơn">{formatVnd(invoice.total_amount)}</InfoRow>

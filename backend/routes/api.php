@@ -12,10 +12,12 @@ use App\Http\Controllers\Api\AdminServiceCategoryController;
 use App\Http\Controllers\Api\AdminServiceController;
 use App\Http\Controllers\Api\AdminTechnicianSpecialtyController;
 use App\Http\Controllers\Api\AdminVehicleCatalogController;
+use App\Http\Controllers\Api\AdminVoucherController;
 use App\Http\Controllers\Api\AdminWorkforceHistoryController;
 use App\Http\Controllers\Api\AdvisorAppointmentController;
 use App\Http\Controllers\Api\AdvisorDashboardController;
 use App\Http\Controllers\Api\AdvisorReviewController;
+use App\Http\Controllers\Api\AdvisorVoucherController;
 use App\Http\Controllers\Api\AppointmentController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BookingCatalogController;
@@ -321,6 +323,11 @@ Route::middleware('auth:sanctum')->group(function (): void {
 
     Route::middleware('role:'.Account::ROLE_ADMIN)->group(function (): void {
 
+        Route::apiResource('admin/vouchers', AdminVoucherController::class)
+            ->only(['index', 'store', 'update', 'destroy'])
+            ->parameters(['vouchers' => 'voucher'])
+            ->names('admin.vouchers');
+
         // Xóa khách hàng
         Route::delete(
             'customers/{customer}',
@@ -534,6 +541,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
     */
 
     Route::middleware('role:'.Account::ROLE_ADVISOR)->group(function (): void {
+
+        Route::get('advisor/vouchers', [AdvisorVoucherController::class, 'index']);
 
         /*
         |--------------------------------------------------------------------------

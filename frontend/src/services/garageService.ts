@@ -14,7 +14,15 @@ export type AddressSuggestion = {
 let cached: Promise<GarageInfo | null> | null = null;
 
 export const garageApi = {
-  get: () => (cached ??= apiClient.get<{ data: GarageInfo | null }>("/garage-settings").then(r => r.data.data).catch(() => null)),
+  get: () => {
+    if (cached) return cached;
+    const request = apiClient.get<{ data: GarageInfo | null }>("/garage-settings").then(r => r.data.data);
+    cached = request;
+    void request.catch(() => {
+      if (cached === request) cached = null;
+    });
+    return request;
+  },
   save: async (input: GarageInfo & { place_provider?: string | null; place_id?: string | null }) => {
     const response = await apiClient.put<{ data: GarageInfo }>("/admin/garage-settings", input);
     cached = Promise.resolve(response.data.data);
@@ -52,7 +60,7 @@ export function useGarageInfo(): GarageInfo | null {
   const [info, setInfo] = useState<GarageInfo | null>(null);
   useEffect(() => {
     let active = true;
-    void garageApi.get().then(data => { if (active) setInfo(data); });
+    void garageApi.get().then(data => { if (active) setInfo(data); }).catch(() => { if (active) setInfo(null); });
     return () => { active = false; };
   }, []);
   return info;

@@ -73,10 +73,12 @@ export default function QuotationPage() {
                     title={getVehicleName(order.vehicle)} meta={`${order.vehicle?.license_plate ?? "Chưa có biển số"} · Phiếu sửa chữa ${order.repair_order_code}`}
                     badge={<StatusBadge domain="quotation" status={quotation.status} audience="customer"/>}/>
                   {quotation.type === "SUPPLEMENT" && quotation.reason && <p className="mt-2 text-[13px] text-cs-muted">Lý do phát sinh: {quotation.reason}</p>}
+                  {(quotation.voucher_snapshot || quotation.voucher_code) && <p className="mt-2 text-[13px] text-cs-text-2">Voucher: <b className="text-cs-text">{quotation.voucher_snapshot?.name ?? quotation.voucher_snapshot?.code ?? quotation.voucher_code}</b></p>}
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-cs-border pt-4">
                     <div>
                       <p className="text-[13px] font-semibold text-cs-muted">{pending ? `Tổng dự kiến · ${total} hạng mục` : `Đã đồng ý ${approved}/${total} hạng mục`}</p>
                       <p className="text-[20px] font-extrabold text-cs-text">{formatMoney(quotation.total_amount)}</p>
+                      {!pending && quotation.approved_discount != null && <p className="mt-1 text-[13px] text-cs-muted">Giảm trên phần được duyệt: {formatMoney(quotation.approved_discount)} · Sau giảm: {formatMoney(quotation.approved_net ?? 0)}</p>}
                     </div>
                     <Button size="sm" variant={pending ? "primary" : "secondary"} className={pending ? PRIMARY_RED : ""} iconRight="arrow-right" onClick={() => setOpenedRow(row)}>{pending ? "Xem và duyệt" : "Xem chi tiết"}</Button>
                   </div>

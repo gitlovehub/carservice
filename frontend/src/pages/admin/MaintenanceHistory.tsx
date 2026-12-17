@@ -222,6 +222,10 @@ function OrderDetail({ order }: { order: HistoryOrderDetail }) {
         <InfoList items={[
           { label: "Mã hóa đơn", value: invoice.invoice_code },
           { label: "Trạng thái", value: <StatusBadge domain="invoice" status={invoice.status}/> },
+          ...((invoice.voucher_snapshot || invoice.voucher_code) ? [{
+            label: "Voucher",
+            value: invoice.voucher_snapshot?.name ?? invoice.voucher_snapshot?.code ?? invoice.voucher_code ?? "",
+          }] : []),
           { label: "Tạm tính", value: cost(invoice.subtotal) },
           { label: "Giảm giá", value: cost(invoice.discount_amount) },
           { label: "Tổng tiền", value: <b>{cost(invoice.total_amount)}</b> },

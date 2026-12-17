@@ -9,7 +9,6 @@ const pages = readdirSync(new URL('../src/pages/admin', import.meta.url)).filter
 for (const page of pages) {
   const source = read(`src/pages/admin/${page}`);
   assert.doesNotMatch(source, /mocks\/admin/, `${page} không import dữ liệu giả`);
-  if (source.includes('<AdminPage ')) assert.match(source, /demo=\{false\}/, `${page} không gắn nhãn "Dữ liệu demo"`);
 }
 
 const api = read('src/services/adminApi.ts');
@@ -37,8 +36,13 @@ for (const page of ['RepairOrders.tsx', 'Invoices.tsx', 'AdminCustomers.tsx', 'A
 
 // Bộ lọc: select gốc phủ trong suốt (không bị CSS theme tối tô nền lệch), lọc đang áp dụng có màu nhấn.
 const kit = read('src/pages/admin/kit/AdminKit.tsx');
+assert.match(kit, /demo = false/, 'AdminPage mặc định dùng dữ liệu thật');
 assert.match(kit, /data-ui="filter"[\s\S]*?absolute inset-0[^"]*opacity-0/, 'FilterSelect phủ select trong suốt');
 assert.match(kit, /data-active=\{active \|\| undefined\}/, 'FilterSelect báo trạng thái đang lọc');
+for (const page of pages) {
+  const source = read(`src/pages/admin/${page}`);
+  assert.doesNotMatch(source, /\bdemo=\{\s*true\s*\}/, `${page} không bật nhãn dữ liệu demo`);
+}
 // Lề đồng nhất: AdminPage và các trang cũ dùng page-container, không còn khung riêng.
 assert.match(kit, /<main className="page-container">/, 'AdminPage dùng page-container');
 for (const page of ['Services.tsx', 'MaintenancePackages.tsx', 'WorkingHours.tsx', 'AdminAppointments.tsx']) {

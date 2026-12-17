@@ -13,6 +13,7 @@ use App\Models\Quotation;
 use App\Models\RepairOrder;
 use App\Models\Service;
 use App\Models\Vehicle;
+use App\Models\Voucher;
 use App\Models\WorkItem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Schema;
@@ -149,7 +150,17 @@ class SupplementalQuotationTest extends TestCase
     {
         $this->supplement(['reason' => null])->assertUnprocessable();
         $this->supplement(['reason' => 'abc'])->assertUnprocessable();
-        $this->supplement(['discount_amount' => 10000])->assertUnprocessable();
+        $voucher = Voucher::query()->create([
+            'code' => 'SUPPLEMENT-TEST',
+            'name' => 'Voucher kiểm thử phát sinh',
+            'discount_type' => Voucher::FIXED,
+            'discount_value' => 10000,
+            'min_order_amount' => 0,
+            'status' => Voucher::ACTIVE,
+        ]);
+        $this->supplement(['voucher_id' => $voucher->id])
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'Báo giá phát sinh không áp dụng voucher.');
         // Báo giá gốc mới khi đang sửa vẫn bị chặn (P0).
         $this->quote(['items' => [['item_type' => 'SERVICE', 'service_id' => $this->extraService->id, 'quantity' => 1]]])->assertUnprocessable();
 

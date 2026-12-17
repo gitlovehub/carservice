@@ -19,7 +19,7 @@ for (const category of ['Bảo dưỡng định kỳ', 'Gầm - Phanh', 'Điện
 assert.match(home, /guideSlugOf\(g\.category\)/, 'Home "Xem chi tiết" opens the detail page');
 
 // Dịch vụ con lấy thật từ API theo danh mục; đã bỏ mục "Xe bạn gặp tình trạng nào?".
-assert.match(page, /fetchApi<GuideService\[\] \| \{ data: GuideService\[\] \}>\('\/services'\)/, 'Sub-services come from the API');
+assert.match(page, /useApi<GuideService\[\] \| \{ data: GuideService\[\] \}>\('\/services'\)/, 'Sub-services come from the API');
 assert.doesNotMatch(page, /Xe bạn gặp tình trạng nào/, 'Symptom section removed');
 
 // Chọn được lưu lại và mang sang đặt lịch; đặt xong thì xóa.

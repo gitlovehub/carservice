@@ -19,8 +19,11 @@ use App\Models\RepairOrder;
 use App\Models\Service;
 use App\Models\TechnicianProfile;
 use App\Models\Vehicle;
+use App\Models\Voucher;
+use App\Models\VoucherRedemption;
 use App\Models\WorkItem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Tests\TestCase;
 
 /**
@@ -149,7 +152,7 @@ class RepairFlowTest extends TestCase
                 'items' => [['item_type' => 'SERVICE', 'service_id' => $this->service->id, 'quantity' => 1]],
             ])->assertCreated()->json('id');
 
-        // Sửa nháp: thay dòng, đổi số lượng / giá, thêm giảm giá → tổng tính lại.
+        // Sửa nháp: thay dòng và giá; số giảm gửi tay bị bỏ qua.
         $this->actingAs($this->advisor)->putJson("/api/quotations/{$id}", [
             'discount_amount' => 100000,
             'items' => [
@@ -159,7 +162,8 @@ class RepairFlowTest extends TestCase
         ])->assertOk()->assertJsonCount(2, 'items');
         $quotation = Quotation::query()->with('items')->findOrFail($id);
         $this->assertSame(Quotation::DRAFT, $quotation->status);
-        $this->assertSame(500000.0 + 450000.0 - 100000.0, (float) $quotation->total_amount);
+        $this->assertSame(0.0, (float) $quotation->discount_amount);
+        $this->assertSame(500000.0 + 450000.0, (float) $quotation->total_amount);
 
         // Phụ tùng ngoài đề xuất chẩn đoán vẫn bị chặn như lúc lập mới.
         $other = Part::query()->create(['sku' => 'OTHER-01', 'name' => 'Lọc gió', 'unit' => 'Cái', 'sell_price' => 100000, 'status' => 'ACTIVE']);
@@ -595,38 +599,255 @@ class RepairFlowTest extends TestCase
         $this->assertSame(0, Quotation::query()->count());
     }
 
-    public function test_discount_cannot_exceed_quotation_or_make_invoice_negative(): void
+    public function test_discount_comes_from_voucher_and_is_capped_by_approved_items(): void
     {
-        // Giảm giá lớn hơn tổng các dòng → không lưu báo giá.
-        $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/quotations", [
+        // Backend không nhận mức giảm nhập tay từ client.
+        $ignoredManualDiscount = $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/quotations", [
             'discount_amount' => 2000000,
             'items' => [['item_type' => 'SERVICE', 'service_id' => $this->service->id, 'quantity' => 1]],
-        ])->assertUnprocessable();
-        $this->assertSame(0, Quotation::query()->count());
+        ])->assertCreated();
+        $this->assertSame('0.00', $ignoredManualDiscount->json('discount_amount'));
 
-        // Báo giá 1.200.000 giảm 500.000; khách chỉ đồng ý công 300.000 → hoá đơn trừ tối đa 300.000, tổng 0 (không âm).
+        $voucher = Voucher::query()->create([
+            'code' => 'FIXED-TEST',
+            'name' => 'Giảm giá phanh',
+            'discount_type' => Voucher::FIXED,
+            'discount_value' => 500000,
+            'min_order_amount' => 0,
+            'status' => Voucher::ACTIVE,
+        ]);
+
+        // Báo giá 1.200.000 giảm theo voucher 500.000; khách chỉ duyệt công 300.000.
         $id = $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/quotations", [
-            'discount_amount' => 500000,
+            'voucher_id' => $voucher->id,
             'items' => [
                 ['item_type' => 'SERVICE', 'service_id' => $this->service->id, 'quantity' => 1],
                 ['item_type' => 'PART', 'part_id' => $this->part->id, 'quantity' => 2],
             ],
         ])->assertCreated()->json('id');
         $this->actingAs($this->advisor)->postJson("/api/quotations/{$id}/send")->assertOk();
+        $snapshot = Quotation::query()->findOrFail($id)->voucher_snapshot;
+        $this->assertSame('Giảm giá phanh', $snapshot['name']);
+
+        $voucher->update(['name' => 'Tên mới', 'status' => Voucher::INACTIVE]);
+        $this->actingAs($this->customerAccount)
+            ->getJson('/api/me/repair-orders?include=billing&per_page=100')
+            ->assertOk()
+            ->assertJsonPath('data.0.quotations.0.voucher_snapshot.name', 'Giảm giá phanh');
+
         $quotation = Quotation::query()->with('items')->findOrFail($id);
         $this->actingAs($this->customerAccount)->postJson("/api/me/quotations/{$id}/respond", [
             'responses' => $quotation->items->map(fn ($item) => ['item_id' => $item->id, 'is_approved' => $item->item_type === 'SERVICE'])->all(),
-        ])->assertOk();
+        ])->assertOk()->assertJsonPath('approved_discount', 300000);
 
         $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/start-repair")->assertOk();
         WorkItem::query()->where('repair_order_id', $this->repairOrder->id)->update(['status' => WorkItem::COMPLETED]);
         $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/complete")->assertOk();
 
-        $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/invoice")
+        $invoiceResponse = $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/invoice")
             ->assertCreated()
             ->assertJsonPath('subtotal', '300000.00')
             ->assertJsonPath('discount_amount', '300000.00')
-            ->assertJsonPath('total_amount', '0.00');
+            ->assertJsonPath('total_amount', '0.00')
+            ->assertJsonPath('voucher_id', $voucher->id)
+            ->assertJsonPath('voucher_code', 'FIXED-TEST')
+            ->assertJsonPath('voucher_snapshot.name', 'Giảm giá phanh');
+
+        $customerBilling = $this->actingAs($this->customerAccount)
+            ->getJson('/api/me/repair-orders?include=billing&per_page=100')
+            ->assertOk()
+            ->assertJsonPath('data.0.quotations.0.voucher_snapshot.name', 'Giảm giá phanh')
+            ->assertJsonPath('data.0.invoice.voucher_snapshot.name', 'Giảm giá phanh');
+        $this->assertSame(
+            $customerBilling->json('data.0.quotations.0.voucher_snapshot'),
+            $customerBilling->json('data.0.invoice.voucher_snapshot'),
+        );
+
+        $this->assertDatabaseHas('voucher_redemptions', [
+            'quotation_id' => $id,
+            'invoice_id' => $invoiceResponse->json('id'),
+            'status' => VoucherRedemption::CONSUMED,
+        ]);
+    }
+
+    public function test_rejecting_voucher_quotation_releases_its_held_redemption(): void
+    {
+        $voucher = $this->createVoucherForFlow('REJECT-TEST');
+        $quotation = $this->draftVoucherQuotation($voucher);
+        $this->actingAs($this->advisor)->postJson("/api/quotations/{$quotation->id}/send")->assertOk();
+
+        $quotation->load('items');
+        $this->actingAs($this->customerAccount)
+            ->postJson("/api/me/quotations/{$quotation->id}/respond", [
+                'responses' => $quotation->items->map(fn ($item) => ['item_id' => $item->id, 'is_approved' => false])->all(),
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', Quotation::REJECTED);
+
+        $this->assertDatabaseHas('voucher_redemptions', [
+            'quotation_id' => $quotation->id,
+            'status' => VoucherRedemption::RELEASED,
+            'release_reason' => VoucherRedemption::REASON_REJECTED,
+        ]);
+    }
+
+    public function test_partial_approval_below_snapshot_minimum_releases_voucher_without_discount(): void
+    {
+        $voucher = Voucher::query()->create([
+            'code' => 'MINIMUM-TEST',
+            'name' => 'Voucher có đơn tối thiểu',
+            'discount_type' => Voucher::FIXED,
+            'discount_value' => 500000,
+            'min_order_amount' => 500000,
+            'usage_limit' => 1,
+            'status' => Voucher::ACTIVE,
+        ]);
+        $quotationId = $this->actingAs($this->advisor)
+            ->postJson("/api/repair-orders/{$this->repairOrder->id}/quotations", [
+                'voucher_id' => $voucher->id,
+                'items' => [
+                    ['item_type' => 'SERVICE', 'service_id' => $this->service->id, 'quantity' => 1],
+                    ['item_type' => 'PART', 'part_id' => $this->part->id, 'quantity' => 2],
+                ],
+            ])
+            ->assertCreated()
+            ->json('id');
+        $this->actingAs($this->advisor)->postJson("/api/quotations/{$quotationId}/send")->assertOk();
+
+        $quotation = Quotation::query()->with('items')->findOrFail($quotationId);
+        $this->actingAs($this->customerAccount)
+            ->postJson("/api/me/quotations/{$quotationId}/respond", [
+                'responses' => $quotation->items->map(fn ($item) => [
+                    'item_id' => $item->id,
+                    'is_approved' => $item->item_type === 'SERVICE',
+                ])->all(),
+            ])
+            ->assertOk()
+            ->assertJsonPath('approved_discount', 0);
+
+        $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/start-repair")->assertOk();
+        WorkItem::query()->where('repair_order_id', $this->repairOrder->id)->update(['status' => WorkItem::COMPLETED]);
+        $this->actingAs($this->advisor)->postJson("/api/repair-orders/{$this->repairOrder->id}/complete")->assertOk();
+        $this->actingAs($this->advisor)
+            ->postJson("/api/repair-orders/{$this->repairOrder->id}/invoice")
+            ->assertCreated()
+            ->assertJsonPath('discount_amount', '0.00');
+
+        $this->assertDatabaseHas('voucher_redemptions', [
+            'quotation_id' => $quotationId,
+            'status' => VoucherRedemption::RELEASED,
+            'release_reason' => VoucherRedemption::REASON_NO_DISCOUNT,
+        ]);
+    }
+
+    public function test_requoting_cancels_the_previous_initial_and_releases_its_redemption(): void
+    {
+        $voucher = $this->createVoucherForFlow('REPLACE-TEST');
+        $first = $this->draftVoucherQuotation($voucher);
+        $this->actingAs($this->advisor)->postJson("/api/quotations/{$first->id}/send")->assertOk();
+
+        $this->actingAs($this->advisor)
+            ->postJson("/api/repair-orders/{$this->repairOrder->id}/quotations", [
+                'items' => [['item_type' => 'SERVICE', 'service_id' => $this->service->id, 'quantity' => 1]],
+            ])
+            ->assertCreated();
+
+        $this->assertDatabaseHas('quotations', ['id' => $first->id, 'status' => Quotation::CANCELLED]);
+        $this->assertDatabaseHas('voucher_redemptions', [
+            'quotation_id' => $first->id,
+            'status' => VoucherRedemption::RELEASED,
+            'release_reason' => VoucherRedemption::REASON_REPLACED,
+        ]);
+    }
+
+    public function test_closing_repair_order_releases_held_voucher_redemptions(): void
+    {
+        $voucher = $this->createVoucherForFlow('CLOSE-TEST');
+        $quotation = $this->draftVoucherQuotation($voucher);
+        $this->actingAs($this->advisor)->postJson("/api/quotations/{$quotation->id}/send")->assertOk();
+
+        $this->actingAs($this->advisor)
+            ->postJson("/api/repair-orders/{$this->repairOrder->id}/close", [
+                'close_reason' => 'CUSTOMER_REQUEST',
+                'note' => 'Khách không tiếp tục sửa chữa',
+            ])
+            ->assertOk();
+
+        $this->assertDatabaseHas('voucher_redemptions', [
+            'quotation_id' => $quotation->id,
+            'status' => VoucherRedemption::RELEASED,
+            'release_reason' => VoucherRedemption::REASON_REPAIR_ORDER_CLOSED,
+        ]);
+    }
+
+    public function test_expired_hold_is_reacquired_when_customer_approves_late(): void
+    {
+        $voucher = Voucher::query()->create([
+            'code' => 'LATE-APPROVAL',
+            'name' => 'Voucher duyệt muộn',
+            'discount_type' => Voucher::FIXED,
+            'discount_value' => 50000,
+            'min_order_amount' => 0,
+            'usage_limit' => 1,
+            'status' => Voucher::ACTIVE,
+        ]);
+        $validUntil = now()->addMinute();
+        $id = $this->actingAs($this->advisor)
+            ->postJson("/api/repair-orders/{$this->repairOrder->id}/quotations", [
+                'voucher_id' => $voucher->id,
+                'valid_until' => $validUntil->toDateTimeString(),
+                'items' => [['item_type' => 'SERVICE', 'service_id' => $this->service->id, 'quantity' => 1]],
+            ])
+            ->assertCreated()
+            ->json('id');
+
+        $this->actingAs($this->advisor)->postJson("/api/quotations/{$id}/send")->assertOk();
+        $redemption = VoucherRedemption::query()->where('quotation_id', $id)->firstOrFail();
+        $this->assertSame(VoucherRedemption::HELD, $redemption->status);
+        $this->assertSame($validUntil->toDateTimeString(), $redemption->expires_at->toDateTimeString());
+
+        $this->travelTo($validUntil->addMinute());
+        Artisan::call('vouchers:release-expired');
+        $this->assertDatabaseHas('voucher_redemptions', [
+            'id' => $redemption->id,
+            'status' => VoucherRedemption::RELEASED,
+            'release_reason' => VoucherRedemption::REASON_EXPIRED,
+        ]);
+
+        $quotation = Quotation::query()->with('items')->findOrFail($id);
+        $this->actingAs($this->customerAccount)->postJson("/api/me/quotations/{$id}/respond", [
+            'responses' => $quotation->items->map(fn ($item) => ['item_id' => $item->id, 'is_approved' => true])->all(),
+        ])->assertOk();
+
+        $redemption->refresh();
+        $this->assertSame(VoucherRedemption::HELD, $redemption->status);
+        $this->assertNull($redemption->expires_at);
+    }
+
+    private function createVoucherForFlow(string $code): Voucher
+    {
+        return Voucher::query()->create([
+            'code' => $code,
+            'name' => 'Voucher kiểm thử',
+            'discount_type' => Voucher::FIXED,
+            'discount_value' => 50000,
+            'min_order_amount' => 0,
+            'usage_limit' => 2,
+            'status' => Voucher::ACTIVE,
+        ]);
+    }
+
+    private function draftVoucherQuotation(Voucher $voucher): Quotation
+    {
+        $quotationId = $this->actingAs($this->advisor)
+            ->postJson("/api/repair-orders/{$this->repairOrder->id}/quotations", [
+                'voucher_id' => $voucher->id,
+                'items' => [['item_type' => 'SERVICE', 'service_id' => $this->service->id, 'quantity' => 1]],
+            ])
+            ->assertCreated()
+            ->json('id');
+
+        return Quotation::query()->with('items')->findOrFail($quotationId);
     }
 
     /**

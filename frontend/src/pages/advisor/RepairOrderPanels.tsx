@@ -23,6 +23,8 @@ import { OvernightField, QuotationEditModal, RequiredField } from "./QuotationEd
 import { SendQuotationModal } from "./SendQuotationModal";
 import { useFieldErrors, type FieldErrors } from "../../components/ui/useFieldErrors";
 import { FieldError } from "../../components/ui/Field";
+import { VoucherPicker } from "./VoucherPicker";
+import { ApiClientError } from "../../services/api";
 
 /** Panels for the steps after diagnosis; every action calls Laravel and then reloads the order. */
 type PanelProps = { order: WorkflowOrder; onChanged: (message: string) => Promise<void> };
@@ -38,11 +40,10 @@ export function RequiredMark({ item }: { item: { is_required?: boolean; required
 
 /** Bảng báo giá — chỉ hiển thị. Quyết định đồng ý/từ chối do khách tự thực hiện trong tài khoản. */
 function QuotationTable({ quotation }: { quotation: WorkflowQuotation }) {
-  // Khách đã trả lời → hiện thêm tiền các hạng mục khách đồng ý (sau giảm giá) — đây là số sẽ vào hoá đơn.
   const items = quotation.items ?? [];
   const responded = items.some(item => item.is_approved != null);
-  const approved = items.filter(item => item.is_approved).reduce((sum, item) => sum + toNumber(item.amount), 0);
-  const approvedNet = approved > 0 ? Math.max(0, approved - toNumber(quotation.discount_amount)) : 0;
+  const voucherLabel = quotation.voucher_snapshot?.name ?? quotation.voucher_snapshot?.code ?? quotation.voucher_code
+    ?? (quotation.voucher_id ? `Voucher #${quotation.voucher_id}` : null);
   return <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-sm">
     <thead><tr className="border-b border-cs-border text-left text-xs text-cs-muted">
       <th className="py-2 pr-3">Hạng mục</th><th className="py-2 pr-3">Loại</th><th className="py-2 pr-3 text-right">Số lượng</th>
@@ -59,13 +60,17 @@ function QuotationTable({ quotation }: { quotation: WorkflowQuotation }) {
   </table>
     <div className="mt-3 space-y-1 text-right text-sm text-cs-text">
       <p>Tạm tính: {formatVnd(quotation.subtotal)}</p>
-      {toNumber(quotation.discount_amount) > 0 && <p>Giảm giá: −{formatVnd(quotation.discount_amount)}</p>}
+      {voucherLabel && <p>Voucher: {voucherLabel}</p>}
       {responded
         ? <>
+          {toNumber(quotation.approved_discount) > 0 && <p>Giảm trên phần khách duyệt: −{formatVnd(quotation.approved_discount)}</p>}
           <p className="text-cs-text-2">Tổng báo giá: {formatVnd(quotation.total_amount)}</p>
-          <p className="text-base font-black">Khách đồng ý: <span className="text-success-fg">{formatVnd(approvedNet)}</span></p>
+          <p className="text-base font-black">Khách đồng ý: <span className="text-success-fg">{formatVnd(quotation.approved_net)}</span></p>
         </>
-        : <p className="text-base font-black">Tổng: {formatVnd(quotation.total_amount)}</p>}
+        : <>
+          {toNumber(quotation.discount_amount) > 0 && <p>Giảm giá: −{formatVnd(quotation.discount_amount)}</p>}
+          <p className="text-base font-black">Tổng: {formatVnd(quotation.total_amount)}</p>
+        </>}
     </div>
   </div>;
 }
@@ -94,7 +99,7 @@ export function QuotationPanel({ order, onChanged, onRequestClose }: PanelProps 
   const [parts, setParts] = useState<CatalogPart[]>([]);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const [discount, setDiscount] = useState("0");
+  const [voucherId, setVoucherId] = useState<number | null>(null);
   const [overnight, setOvernight] = useState(false);
   const [editing, setEditing] = useState(false);
   const [sending, setSending] = useState(false);
@@ -125,7 +130,7 @@ export function QuotationPanel({ order, onChanged, onRequestClose }: PanelProps 
   const takenElsewhere = (type: DraftLine["item_type"], id: number, key: number) =>
     lines.some(line => line.key !== key && line.item_type === type && Number(line.ref_id) === id);
   const freeParts = (key: number) => parts.filter(part => recommendedPartIds.has(part.id) && !takenElsewhere("PART", part.id, key));
-  const draftTotal = lines.reduce((sum, line) => sum + toNumber(line.unit_price) * toNumber(line.quantity), 0) - toNumber(discount);
+  const draftTotal = lines.reduce((sum, line) => sum + toNumber(line.unit_price) * toNumber(line.quantity), 0);
   const fieldErrors = useFieldErrors();
 
   function updateLine(key: number, changes: Partial<DraftLine>) {
@@ -173,7 +178,19 @@ export function QuotationPanel({ order, onChanged, onRequestClose }: PanelProps 
     setError("");
     if (fieldErrors.show(problems)) return;
     if (!items.length) { fieldErrors.general("Báo giá cần ít nhất một dòng."); return; }
-    await run(() => workflowApi.createQuotation(order.id, { discount_amount: toNumber(discount), items, stays_overnight: overnight }), "Đã lập báo giá nháp. Kiểm tra lại rồi gửi khách.");
+    setWorking(true);
+    try {
+      const saved = await workflowApi.createQuotation(order.id, { voucher_id: voucherId, items, stays_overnight: overnight });
+      await onChanged(`Đã lập báo giá nháp. Backend đã tính giảm ${formatVnd(saved.discount_amount)}; tổng báo giá ${formatVnd(saved.total_amount)}.`);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 422 && err.data?.message && !err.data.errors) {
+        fieldErrors.show({ voucher: err.data.message });
+      } else {
+        fieldErrors.showApi(err, { voucher_id: "voucher" });
+      }
+    } finally {
+      setWorking(false);
+    }
   }
 
   async function sendQuotation() {
@@ -239,10 +256,11 @@ export function QuotationPanel({ order, onChanged, onRequestClose }: PanelProps 
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex flex-wrap gap-3">
           <Button variant="tonal" icon="plus" className="self-end" onClick={() => setLines(previous => [...previous, { key: Date.now(), item_type: "SERVICE", ref_id: "", quantity: "1", unit_price: "0", description: "" }])}>Thêm dòng</Button>
-          <label className="text-xs font-semibold text-cs-muted">Giảm giá (₫)<input className={input} type="number" min="0" step="any" value={discount} onChange={event => setDiscount(event.target.value)}/></label>
+          <label className="min-w-0 text-xs font-semibold text-cs-muted">Voucher<VoucherPicker value={voucherId} onChange={id => { setVoucherId(id); fieldErrors.clear("voucher"); }} disabled={working}/><FieldError className="mt-1">{fieldErrors.errors.voucher}</FieldError></label>
         </div>
-        <div className="text-right"><p className="text-sm text-cs-muted">Tổng dự kiến</p><p className="text-xl font-black text-cs-text">{formatVnd(draftTotal)}</p></div>
+        <div className="text-right"><p className="text-sm text-cs-muted">Tạm tính trước voucher</p><p className="text-xl font-black text-cs-text">{formatVnd(draftTotal)}</p></div>
       </div>
+      <p className="text-caption text-cs-muted">Số giảm và tổng chính thức do backend tính, hiển thị sau khi lưu bản nháp.</p>
       <OvernightField checked={overnight} onChange={setOvernight}/>
       <Button type="submit" variant="secondary" loading={working} loadingText="Đang lưu..." disabled={!lines.length}>Lưu báo giá nháp</Button>
     </form>}
@@ -376,6 +394,7 @@ export function PaymentPanel({ order }: { order: WorkflowOrder }) {
     {invoice && <div className="mt-4">
       <ul className="space-y-1 text-sm text-cs-text">{invoice.items?.map(item => <li key={item.id} className="flex justify-between gap-3"><span>{item.description} × {item.quantity}</span><span>{formatVnd(item.amount)}</span></li>)}</ul>
       <div className="mt-3 space-y-1 border-t border-cs-border pt-3 text-right text-sm text-cs-text">
+        {(invoice.voucher_snapshot || invoice.voucher_code) && <p>Voucher: {invoice.voucher_snapshot?.name ?? invoice.voucher_snapshot?.code ?? invoice.voucher_code}</p>}
         {toNumber(invoice.discount_amount) > 0 && <p>Giảm giá: −{formatVnd(invoice.discount_amount)}</p>}
         <p className="text-base font-black">Tổng cộng: {formatVnd(invoice.total_amount)}</p>
         <p>Đã thu: {formatVnd(paid)} · Còn lại: <strong>{formatVnd(remaining)}</strong></p>

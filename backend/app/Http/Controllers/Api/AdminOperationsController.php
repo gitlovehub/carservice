@@ -218,6 +218,8 @@ class AdminOperationsController extends Controller
         $model = $this->invoiceQuery()->with(['items', 'payments', 'payments.collector:id,email', 'payments.collector.employee:id,account_id,full_name'])->findOrFail($invoice);
 
         return response()->json(['data' => $this->invoiceRow($model) + [
+            'voucher_code' => $model->voucher_code,
+            'voucher_snapshot' => $model->voucher_snapshot,
             'lines' => $model->items->map(fn ($i) => ['type' => $i->item_type, 'name' => $i->description, 'quantity' => (int) $i->quantity, 'price' => (float) $i->unit_price, 'amount' => (float) $i->amount])->values(),
             'payments' => $model->payments->sortBy('id')->map(fn (Payment $p) => $this->paymentRow($p, $model))->values(),
         ]]);
