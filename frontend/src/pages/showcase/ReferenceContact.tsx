@@ -1,12 +1,13 @@
+import { ErrorState } from "../../components/ui";
 import { ToastError } from "../../components/ui/ToastError";
 // Trang Liên hệ công khai (không cần đăng nhập). Thông tin gara + giờ làm việc lấy từ Admin;
 // form gửi thật tới POST /api/contact-messages (Admin xem ở "Tin nhắn liên hệ").
-import { cloneElement, useEffect, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
+import { cloneElement, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { focusFirstInvalid } from '../../components/ui/focusInvalid';
 import { useSearchParams } from 'react-router-dom';
 import Breadcrumb from '../../components/Breadcrumb';
 import { ApiClientError, fetchApi } from '../../services/api';
-import { useGarage } from './publicData';
+import { useApi, useGarage } from './publicData';
 import { userErrorMessage } from '../../services/apiError';
 
 const ico = (size = 24) => ({ viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true });
@@ -45,9 +46,7 @@ function summarizeHours(rows: WorkingHour[]): string[] {
   return groups.map(g => `${g.from === g.to ? DAY[g.from] : `${DAY[g.from]} – ${DAY[g.to]}`}: ${g.text}`);
 }
 function useWorkingHours() {
-  const [rows, setRows] = useState<WorkingHour[] | null>(null);
-  useEffect(() => { let alive = true; fetchApi<{ data: WorkingHour[] }>('/working-hours').then(r => { if (alive) setRows(r.data); }).catch(() => {}); return () => { alive = false; }; }, []);
-  return rows;
+  return useApi<{ data: WorkingHour[] }>('/working-hours');
 }
 
 /* --------------------------------------------------------------------- Form */
@@ -126,8 +125,10 @@ function ContactForm() {
 
 /* --------------------------------------------------------------------- Trang */
 export default function ReferenceContact() {
-  const garage = useGarage();
-  const hours = useWorkingHours();
+  const garageResult = useGarage();
+  const garage = garageResult.data;
+  const hoursResult = useWorkingHours();
+  const hours = hoursResult.data?.data;
   const address = garage ? [garage.address_line, garage.ward, garage.district, garage.province].filter(Boolean).join(', ') : '';
   const hasMap = garage?.latitude != null && garage?.longitude != null;
   const lat = Number(garage?.latitude), lng = Number(garage?.longitude), d = 0.006;
@@ -173,8 +174,17 @@ export default function ReferenceContact() {
           <div className="v3ref-section-head v3ref-ct-head"><h2>Thông tin gara</h2></div>
           <div className="v3ref-ct-info">
             <ul className="v3ref-ct-info-list">
-              <li><span className="v3ref-ct-info-icon">{I.pin(22)}</span><div><h3>Địa chỉ</h3><p>{address || 'Đang cập nhật'}</p></div></li>
-              <li><span className="v3ref-ct-info-icon">{I.clock(22)}</span><div><h3>Giờ làm việc</h3>{hours ? summarizeHours(hours).map(l => <p key={l}>{l}</p>) : <p>Đang tải…</p>}</div></li>
+              <li><span className="v3ref-ct-info-icon">{I.pin(22)}</span><div><h3>Địa chỉ</h3>
+                <p>{garageResult.status === 'loading' ? 'Đang tải…' : garageResult.status === 'error' ? 'Không tải được thông tin gara.' : address || 'Đang cập nhật'}</p>
+                {garageResult.status === 'error' && <ErrorState compact description={garageResult.error ?? 'Không tải được thông tin gara.'} onRetry={garageResult.reload}/>}
+                {garageResult.status === 'success' && !garage && <p>Chưa có dữ liệu gara.</p>}
+              </div></li>
+              <li><span className="v3ref-ct-info-icon">{I.clock(22)}</span><div><h3>Giờ làm việc</h3>
+                {hoursResult.status === 'loading' && <p role="status">Đang tải…</p>}
+                {hoursResult.status === 'error' && <ErrorState compact description={hoursResult.error ?? 'Không tải được giờ làm việc.'} onRetry={hoursResult.reload}/>}
+                {hoursResult.status === 'success' && hours?.length ? summarizeHours(hours).map(l => <p key={l}>{l}</p>) : null}
+                {hoursResult.status === 'success' && !hours?.length && <p>Chưa có dữ liệu giờ làm việc.</p>}
+              </div></li>
               <li><span className="v3ref-ct-info-icon">{I.shield(22)}</span><div><h3>Hỗ trợ</h3><ul className="v3ref-ct-checks">
                 {['Tư vấn dịch vụ & báo giá', 'Đặt lịch bảo dưỡng, sửa chữa', 'Giải đáp về bảo hành & phụ tùng'].map(t => <li key={t}>{I.check(16)}{t}</li>)}
               </ul></div></li>
