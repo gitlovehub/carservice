@@ -1,5 +1,6 @@
 import { fetchApi } from "./api";
 import { getAdvisorAppointment, getAdvisorAppointments, confirmAdvisorAppointment, checkInAdvisorAppointment } from "./advisorAppointmentService";
+import type { VoucherSnapshot } from "./voucherService";
 
 /** Laravel responses in backend/routes/api.php, RepairOrderController and AdvisorAppointmentController. */
 export type AppointmentWorkflowStatus = "PENDING" | "CONFIRMED" | "CHECKED_IN" | "CANCELLED";
@@ -89,6 +90,8 @@ export type WorkflowQuotationItem = {
 export type WorkflowQuotation = {
   id: number; quotation_code?: string; version?: number; status: string;
   type?: "INITIAL" | "SUPPLEMENT"; reason?: string | null; parent_quotation_id?: number | null;
+  voucher_id?: number | null; voucher_code?: string | null; voucher_snapshot?: VoucherSnapshot | null;
+  approved_subtotal?: Money; approved_discount?: Money; approved_net?: Money;
   /** Xe phải lưu xưởng qua đêm: báo trước cho khách trong báo giá, không tính phí. */
   stays_overnight?: boolean;
   subtotal?: Money; discount_amount?: Money; total_amount?: Money; items?: WorkflowQuotationItem[];
@@ -129,6 +132,7 @@ export type WorkflowPayment = {
 };
 export type WorkflowInvoice = {
   id: number; invoice_code?: string; status: string; subtotal?: Money; discount_amount?: Money; total_amount?: Money;
+  voucher_id?: number | null; voucher_code?: string | null; voucher_snapshot?: VoucherSnapshot | null;
   items?: Array<{ id: number; item_type?: "SERVICE" | "PART" | string; description?: string | null; quantity: number; unit_price: Money; amount: Money }>;
   created_at?: string | null;
   payments?: WorkflowPayment[];
@@ -629,13 +633,13 @@ export const workflowApi = {
   technicians: () => fetchApi<TechnicianOption[]>("/technicians"),
   services: () => cachedCatalog<CatalogService[]>("/services"),
   parts: () => cachedCatalog<CatalogPart[]>("/parts"),
-  createQuotation: (id: number, payload: { discount_amount?: number; items: QuotationLineInput[]; type?: "INITIAL" | "SUPPLEMENT"; reason?: string; stays_overnight?: boolean }) =>
+  createQuotation: (id: number, payload: { voucher_id?: number | null; items: QuotationLineInput[]; type?: "INITIAL" | "SUPPLEMENT"; reason?: string; stays_overnight?: boolean }) =>
     fetchApi<WorkflowQuotation>(`/repair-orders/${id}/quotations`, { method: "POST", body: JSON.stringify(payload) }),
   /** P5: dịch vụ nhanh — báo giá niêm yết, bỏ chẩn đoán (backend kiểm điều kiện). */
   quickQuotation: (id: number, serviceIds: number[]) =>
     fetchApi<WorkflowQuotation>(`/repair-orders/${id}/quick-quotation`, { method: "POST", body: JSON.stringify({ service_ids: serviceIds }) }),
-  /** Sửa báo giá nháp (chưa gửi khách): thay toàn bộ dòng + giảm giá. */
-  updateQuotation: (quotationId: number, payload: { discount_amount?: number; items: QuotationLineInput[]; stays_overnight?: boolean }) =>
+  /** Sửa báo giá nháp (chưa gửi khách): thay toàn bộ dòng + voucher. */
+  updateQuotation: (quotationId: number, payload: { voucher_id?: number | null; items: QuotationLineInput[]; stays_overnight?: boolean }) =>
     fetchApi<WorkflowQuotation>(`/quotations/${quotationId}`, { method: "PUT", body: JSON.stringify(payload) }),
   sendQuotation: (quotationId: number) => fetchApi<WorkflowQuotation & { emailed_to?: string | null }>(`/quotations/${quotationId}/send`, { method: "POST" }),
   // Không có "respondQuotation" phía nhân viên: chỉ khách duyệt báo giá (customerApi.respondQuotation → /me/...).
