@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Icon } from '../../components/ui/Icon';
-import { fetchApi } from '../../services/api';
+import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
 import { useServicePicks } from '../../services/servicePicks';
+import { useApi } from './publicData';
 import { ReferenceBanner } from './ReferenceShell';
 import ServicePicksBar from './ServicePicksBar';
 import { byPopularity, foldVi, money, serviceImage, type Service } from './serviceDisplay';
 import { SERVICE_GUIDES, findGuide } from './serviceGuides';
-import { userErrorMessage } from '../../services/apiError';
 
 type GuideService = Service & { estimated_minutes?: number | null };
 
@@ -22,20 +22,12 @@ const duration = (minutes?: number | null) => !minutes ? null : minutes < 60 ? `
 export default function ServiceGuidePage() {
   const { slug } = useParams();
   const guide = findGuide(slug);
-  const [services, setServices] = useState<GuideService[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
+  const servicesRes = useApi<GuideService[] | { data: GuideService[] }>('/services');
+  const raw = servicesRes.data;
+  const services = useMemo(() => (Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : []), [raw]);
+  const loading = servicesRes.status === 'loading' && !raw;
+  const error = servicesRes.status === 'error' ? (servicesRes.error ?? 'Không tải được danh sách dịch vụ.') : '';
   const [picks, setPicks] = useServicePicks();
-
-  useEffect(() => {
-    let alive = true;
-    fetchApi<GuideService[] | { data: GuideService[] }>('/services')
-      .then(r => { if (alive) { setServices(Array.isArray(r) ? r : Array.isArray(r?.data) ? r.data : []); setError(''); } })
-      .catch(e => { if (alive) setError(userErrorMessage(e, 'Không tải được danh sách dịch vụ.')); })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [retry]);
 
   const inCategory = useMemo(() => guide
     ? services.filter(s => foldVi(s.category) === foldVi(guide.category)).sort(byPopularity)
@@ -89,9 +81,11 @@ export default function ServiceGuidePage() {
       <section id="guide-services" aria-labelledby="guide-services-title" className="scroll-mt-24">
         <h2 id="guide-services-title" className="border-l-4 border-[#e11d2e] pl-3 text-2xl font-extrabold text-cs-text">Dịch vụ {guide.category.toLowerCase()}</h2>
         <p className="mt-2 text-cs-muted">Tick các dịch vụ bạn muốn làm — lựa chọn được lưu lại, khi đặt lịch sẽ có sẵn ở bước chọn dịch vụ.</p>
-        {loading ? <p className="mt-5 rounded-2xl border border-dashed border-cs-border p-8 text-center text-cs-muted">Đang tải dịch vụ…</p>
-          : error ? <p className="mt-5 rounded-2xl border border-cs-border p-6 text-center text-cs-muted">{error} <button type="button" onClick={() => { setLoading(true); setRetry(n => n + 1); }} className="cursor-pointer font-bold text-cs-accent-text underline">Thử lại</button></p>
-          : inCategory.length === 0 ? <p className="mt-5 rounded-2xl border border-dashed border-cs-border p-8 text-center text-cs-muted">Nhóm này chưa có dịch vụ đang mở. <Link to="/booking" className="font-bold text-cs-accent-text">Đặt lịch để cố vấn tư vấn</Link>.</p>
+        {loading ? <LoadingState compact label="Đang tải dịch vụ…"/>
+          : error && !raw ? <ErrorState compact description={error} onRetry={servicesRes.reload}/>
+          : <>
+            {error && <ErrorState compact description={error} onRetry={servicesRes.reload}/>}
+            {inCategory.length === 0 ? <EmptyState compact icon="wrench" title="Nhóm này chưa có dịch vụ đang mở" description={<Link to="/booking" className="font-bold text-cs-accent-text">Đặt lịch để cố vấn tư vấn</Link>}/>
           : <div className="mt-5 grid gap-3 md:grid-cols-2">
             {inCategory.map(service => {
               const on = picks.ids.includes(service.id);
@@ -113,7 +107,7 @@ export default function ServiceGuidePage() {
                 </span>
               </label>;
             })}
-          </div>}
+          </div>}</>}
       </section>
 
       {/* 3. Nhóm dịch vụ khác */}
