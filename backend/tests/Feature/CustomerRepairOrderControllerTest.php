@@ -57,6 +57,66 @@ class CustomerRepairOrderControllerTest extends TestCase
         $this->actingAs($account)->getJson('/api/me/repair-orders')->assertOk()->assertJsonMissingPath('data.0.quotations');
     }
 
+    public function test_legacy_voucher_snapshot_without_name_is_serialized_and_still_calculates_discount(): void
+    {
+        [$account, $customer] = $this->createCustomer();
+        $repairOrder = $this->createRepairOrder($customer);
+        $snapshot = [
+            'code' => 'OLD-VOUCHER',
+            'discount_type' => 'PERCENT',
+            'discount_value' => '10.00',
+            'max_discount_amount' => null,
+            'min_order_amount' => '0.00',
+        ];
+        $quotation = Quotation::query()->create([
+            'repair_order_id' => $repairOrder->id,
+            'advisor_id' => $repairOrder->advisor_id,
+            'quotation_code' => 'QT-OLD-SNAPSHOT',
+            'version' => 1,
+            'type' => Quotation::TYPE_INITIAL,
+            'subtotal' => 300000,
+            'discount_amount' => 30000,
+            'total_amount' => 270000,
+            'status' => Quotation::PARTIALLY_APPROVED,
+            'voucher_code' => 'OLD-VOUCHER',
+            'voucher_snapshot' => $snapshot,
+        ]);
+        QuotationItem::query()->create([
+            'quotation_id' => $quotation->id,
+            'item_type' => 'SERVICE',
+            'description' => 'Thay dầu',
+            'quantity' => 1,
+            'unit_price' => 300000,
+            'amount' => 300000,
+            'is_approved' => true,
+        ]);
+        $invoice = Invoice::query()->create([
+            'repair_order_id' => $repairOrder->id,
+            'invoice_code' => 'INV-OLD-SNAPSHOT',
+            'subtotal' => 300000,
+            'discount_amount' => 30000,
+            'total_amount' => 270000,
+            'status' => Invoice::UNPAID,
+            'voucher_code' => 'OLD-VOUCHER',
+            'voucher_snapshot' => $snapshot,
+        ]);
+
+        $response = $this->actingAs($account)
+            ->getJson('/api/me/repair-orders?include=billing&per_page=100')
+            ->assertOk()
+            ->assertJsonPath('data.0.quotations.0.voucher_snapshot.code', 'OLD-VOUCHER')
+            ->assertJsonMissingPath('data.0.quotations.0.voucher_snapshot.name')
+            ->assertJsonPath('data.0.quotations.0.approved_discount', 30000)
+            ->assertJsonPath('data.0.invoice.id', $invoice->id)
+            ->assertJsonPath('data.0.invoice.voucher_snapshot.code', 'OLD-VOUCHER')
+            ->assertJsonMissingPath('data.0.invoice.voucher_snapshot.name');
+
+        $this->assertSame(
+            $response->json('data.0.quotations.0.voucher_snapshot'),
+            $response->json('data.0.invoice.voucher_snapshot'),
+        );
+    }
+
     public function test_customer_cannot_view_another_customers_repair_order_or_invoice(): void
     {
         [$account] = $this->createCustomer();
