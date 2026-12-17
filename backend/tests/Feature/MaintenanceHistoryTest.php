@@ -108,13 +108,20 @@ class MaintenanceHistoryTest extends TestCase
         $finished->usedParts()->create(['part_id' => $partId, 'quantity' => 1, 'unit_price' => 20000]);
         $invoice = $finished->invoice()->create([
             'invoice_code' => 'HISTORY-INV', 'status' => 'PAID', 'subtotal' => 30000, 'discount_amount' => 0, 'total_amount' => 30000,
+            'voucher_code' => 'HISTORY10',
+            'voucher_snapshot' => [
+                'code' => 'HISTORY10', 'name' => 'Lịch sử ưu đãi', 'discount_type' => 'PERCENT',
+                'discount_value' => '10.00', 'max_discount_amount' => null, 'min_order_amount' => '0.00',
+            ],
         ]);
         $invoice->items()->create(['item_type' => 'PART', 'part_id' => $partId, 'description' => 'Filter', 'quantity' => 1, 'unit_price' => 30000, 'amount' => 30000]);
         $vehicle->delete();
 
         $this->getJson(self::API.'?search='.$vehicle->vin)->assertOk()->assertJsonPath('data.0.is_deleted', true);
         $this->getJson(self::API.'/'.$vehicle->id)->assertOk()->assertJsonPath('vehicle.is_deleted', true)
-            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $finished->id);
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $finished->id)
+            ->assertJsonPath('data.0.invoice.voucher_code', 'HISTORY10')
+            ->assertJsonPath('data.0.invoice.voucher_snapshot.name', 'Lịch sử ưu đãi');
         $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$finished->id)
             ->assertOk()
             ->assertJsonPath('data.completed_at', null)
@@ -124,6 +131,8 @@ class MaintenanceHistoryTest extends TestCase
             ->assertJsonPath('data.used_parts.0.unit_price', '20000.00')
             ->assertJsonPath('data.invoice.items.0.amount', '30000.00')
             ->assertJsonPath('data.invoice.total_amount', '30000.00')
+            ->assertJsonPath('data.invoice.voucher_code', 'HISTORY10')
+            ->assertJsonPath('data.invoice.voucher_snapshot.name', 'Lịch sử ưu đãi')
             ->assertJsonMissingPath('data.assignments.0.note');
         $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$pending->id)->assertNotFound();
         $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$other->id)->assertNotFound();
@@ -136,6 +145,25 @@ class MaintenanceHistoryTest extends TestCase
             ->assertJsonPath('summary.visits_this_month', 0)->assertJsonCount(0, 'data');
         $this->getJson(self::API.'?date_from=2026-12-04&date_to=2026-12-01&status=IN_PROGRESS&per_page=101&page=0&service_id=99999')
             ->assertUnprocessable()->assertJsonValidationErrors(['date_to', 'status', 'per_page', 'page', 'service_id']);
+    }
+
+    public function test_history_invoice_without_voucher_returns_null_snapshot_fields(): void
+    {
+        $this->actingAs(Account::factory()->admin()->create());
+        $vehicle = Vehicle::factory()->create();
+        $order = $this->order($vehicle, RepairOrder::COMPLETED);
+        $order->invoice()->create([
+            'invoice_code' => 'HISTORY-NO-VOUCHER',
+            'status' => 'PAID',
+            'subtotal' => 10000,
+            'discount_amount' => 0,
+            'total_amount' => 10000,
+        ]);
+
+        $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$order->id)
+            ->assertOk()
+            ->assertJsonPath('data.invoice.voucher_code', null)
+            ->assertJsonPath('data.invoice.voucher_snapshot', null);
     }
 
     public function test_access_is_restricted_and_customer_payload_excludes_internal_assignments(): void
@@ -154,6 +182,7 @@ class MaintenanceHistoryTest extends TestCase
             $this->getJson(self::API)->assertForbidden();
             $this->getJson(self::API.'/'.$vehicle->id)->assertForbidden();
             $this->getJson(self::API.'/'.$vehicle->id.'/orders/'.$order->id)->assertForbidden();
+            $this->getJson('/api/admin/invoices/1')->assertForbidden();
         }
 
         $this->actingAs($account)->getJson('/api/me/repair-orders/'.$order->id)->assertOk()
