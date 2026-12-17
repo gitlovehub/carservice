@@ -333,6 +333,22 @@ Migration sẽ tạo các bảng cần thiết trong Database.
 
 ---
 
+## 6.5. Đồng bộ `Database.sql` từ Migrations
+
+`backend/database/migrations/` là nguồn schema chính thức; file `Database.sql` ở thư mục gốc là bản chụp được sinh ra từ migrations (kèm dữ liệu bảng `migrations`), **không sửa tay**.
+
+Mỗi khi thêm hoặc sửa migration, chạy quy trình sau trên một database MySQL trống (không chạy trên DB đang chứa dữ liệu thật):
+
+```bash
+php artisan migrate
+mysqldump -u root --no-data --routines --triggers --skip-dump-date --skip-comments <temp_db> > Database.sql
+mysqldump -u root --no-create-info --skip-triggers --skip-dump-date --skip-comments --complete-insert --skip-extended-insert --order-by-primary <temp_db> migrations >> Database.sql
+```
+
+Kiểm chứng lại bằng cách import `Database.sql` vào một DB trống khác rồi chạy `php artisan migrate` (phải báo `Nothing to migrate`) và chạy `php artisan test --filter=DatabaseSqlSyncTest`.
+
+---
+
 # 7. Chạy Backend Laravel
 
 Trong thư mục:
