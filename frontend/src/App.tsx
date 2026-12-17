@@ -12,7 +12,6 @@ import GuestOnlyRoute from "./pages/auth/GuestOnlyRoute";
 import PublicLayout from "./layouts/PublicLayout";
 import CustomerAccountLayout from "./layouts/CustomerAccountLayout";
 import { AdminLayout, AdvisorLayout, CustomerLayout } from "./layouts/AppShell";
-import ModulePlaceholder from "./pages/shared/ModulePlaceholder";
 import Home from "./pages/showcase/ReferenceHome";
 import Services from "./pages/showcase/ReferenceServices";
 import ServiceGuidePage from "./pages/showcase/ServiceGuidePage";
@@ -73,6 +72,7 @@ import AdminGarageSettings from "./pages/admin/GarageSettings";
 import AdminMaintenancePackages from "./pages/admin/MaintenancePackages";
 import AdminInventory from "./pages/admin/Inventory";
 import AdminVehicleCatalog from "./pages/admin/VehicleCatalog";
+import AdminVouchers from "./pages/admin/Vouchers";
 import AdminReports from "./pages/admin/Reports";
 import AdminProfile from "./pages/admin/Profile";
 
@@ -193,7 +193,7 @@ function App() {
       <Route path="parts" element={<Navigate to="/admin/inventory" replace/>}/>
       <Route path="reports" element={<AdminReports/>}/>
       <Route path="profile" element={<AdminProfile/>}/>
-      <Route path="promotions" element={<ModulePlaceholder area="Quản trị" title="Khuyến mãi" description="Tính năng quản lý khuyến mãi đang được phát triển" owner="PROMO-01"/>}/>
+      <Route path="promotions" element={<AdminVouchers/>}/>
       <Route path="staff" element={<AdminStaff/>}/>
       <Route path="repair-orders" element={<AdminRepairOrders/>}/>
       <Route path="workforce-history" element={<WorkforceHistory/>}/>
