@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\InvalidStatusTransitionException;
 use App\Models\Account;
 use App\Models\Employee;
 use App\Models\RepairOrder;
@@ -133,6 +134,9 @@ class WorkItemAssignmentService
             if ($actor) {
                 Gate::forUser($actor)->authorize('update', $item);
             }
+            if (! in_array($order->status, [RepairOrder::IN_PROGRESS, RepairOrder::WAITING_FOR_PARTS], true)) {
+                throw InvalidStatusTransitionException::because('Chỉ cập nhật công việc khi phiếu đang sửa chữa hoặc chờ phụ tùng.');
+            }
             if ($item->staffAssignments()->exists()) {
                 if ($status === $item->status) {
                     return $item;
@@ -166,9 +170,7 @@ class WorkItemAssignmentService
             if ($status === WorkItem::IN_PROGRESS) {
                 $item->started_at ??= now();
             }
-            if ($status === WorkItem::COMPLETED) {
-                $item->completed_at = now();
-            }
+            $item->completed_at = $status === WorkItem::COMPLETED ? now() : null;
             $item->save();
 
             return $item;

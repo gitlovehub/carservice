@@ -780,27 +780,7 @@ class RepairOrderService
             throw InvalidStatusTransitionException::because('Trạng thái hạng mục công việc không hợp lệ.');
         }
 
-<<<<<<< HEAD
-        // Chỉ cập nhật công việc khi phiếu đang sửa / chờ phụ tùng (giống màn hình cố vấn) — phiếu đã xong, bàn giao, đóng thì khóa.
-        $orderStatus = $item->repairOrder()->value('status');
-        if (! in_array($orderStatus, [RepairOrder::IN_PROGRESS, RepairOrder::WAITING_FOR_PARTS], true)) {
-            throw InvalidStatusTransitionException::because('Chỉ cập nhật công việc khi phiếu đang sửa chữa hoặc chờ phụ tùng.');
-        }
-
-        $item->status = $status;
-
-        if ($status === WorkItem::IN_PROGRESS) {
-            $item->started_at ??= now();
-        }
-
-        $item->completed_at = $status === WorkItem::COMPLETED ? now() : null;
-
-        $item->save();
-
-        return $item;
-=======
         return $this->workStaffing->changeWorkStatus($item, $status, $actor, $expectedLead);
->>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
     }
 
     /**

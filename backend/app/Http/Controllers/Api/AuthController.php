@@ -25,12 +25,10 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
-<<<<<<< HEAD
     /** Data URL của ảnh 5MB sau base64 (~4/3) cộng phần đầu "data:image/...;base64,". */
     private const AVATAR_MAX_DATA_URL_LENGTH = 7_000_100;
-=======
+
     private const PASSWORD_RESET_RESPONSE_FLOOR_NS = 250_000_000;
->>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
 
     public function __construct(private readonly AccountEmailService $accountEmails) {}
 
@@ -408,71 +406,27 @@ class AuthController extends Controller
             (string) $request->password,
         );
 
-<<<<<<< HEAD
-        if (! $account) {
-            return response()->json([
-                'message' => 'Mã OTP không hợp lệ hoặc đã hết hạn.',
-            ], 422);
-        }
-
-        // Lấy OTP mới nhất chưa sử dụng
-        $passwordResetOtp = PasswordResetOtp::where('account_id', $account->id)
-            ->whereNull('used_at')
-            ->latest()
-            ->first();
-
-        if (! $passwordResetOtp) {
-            return response()->json([
-                'message' => 'Mã OTP không hợp lệ hoặc đã hết hạn.',
-            ], 422);
-        }
-
-        // Kiểm tra OTP đã hết hạn chưa
-        if ($passwordResetOtp->expires_at->isPast()) {
-            return response()->json([
-                'message' => 'Mã OTP không hợp lệ hoặc đã hết hạn.',
-            ], 422);
-        }
-
-        // Kiểm tra OTP — sai quá số lần cho phép thì huỷ mã (chống dò 6 số).
-        if (! Hash::check($request->otp, $passwordResetOtp->otp_hash)) {
-            $locked = app(PasswordResetService::class)->registerFailedAttempt($account, $passwordResetOtp);
-
-            return response()->json([
-                'message' => $locked
-                    ? 'Bạn đã nhập sai mã quá nhiều lần. Vui lòng yêu cầu mã OTP mới.'
-                    : 'Mã OTP không hợp lệ hoặc đã hết hạn.',
-            ], 422);
-        }
-
-        // Kiểm tra mật khẩu không được trùng cũ
-        if (Hash::check($request->password, $account->password_hash)) {
-=======
         if ($result === PasswordResetService::RESET_SAME_PASSWORD) {
->>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
             return response()->json([
                 'message' => 'Mật khẩu mới không được trùng với mật khẩu cũ.',
+            ], 422);
+        }
+
+        if ($result === PasswordResetService::RESET_LOCKED) {
+            $this->padPasswordResetResponse($startedAt);
+
+            return response()->json([
+                'message' => 'Bạn đã nhập sai mã quá nhiều lần. Vui lòng yêu cầu mã OTP mới.',
             ], 422);
         }
 
         if ($result !== PasswordResetService::RESET_SUCCESS) {
             $this->padPasswordResetResponse($startedAt);
 
-<<<<<<< HEAD
-            // OTP không được sử dụng lại
-            $passwordResetOtp->used_at = now();
-            $passwordResetOtp->save();
-
-            // Đăng xuất tất cả thiết bị/token cũ
-            $account->tokens()->delete();
-        });
-        app(PasswordResetService::class)->clearAttempts($account);
-=======
             return response()->json([
                 'message' => 'Mã OTP không hợp lệ hoặc đã hết hạn.',
             ], 422);
         }
->>>>>>> 9cf1a1c00b3835dc8e14e26ba630e759a658e587
 
         return response()->json([
             'message' => 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.',
