@@ -205,6 +205,10 @@ export type WorkflowOrder = {
   closed_at?: string | null;
   completed_at?: string | null;
   handed_over_at?: string | null;
+  pickup_scheduled_date?: string | null;
+  pickup_scheduled_time?: string | null;
+  pickup_email_sent_at?: string | null;
+  customer_confirmation_email?: string | null;
   advisor?: { id?: number; full_name?: string } | null;
   assignments?: Array<{ id: number; technician_id: number; status?: string; technician?: { employee?: { full_name?: string } } }>;
   inspections?: WorkflowInspection[];
@@ -304,6 +308,27 @@ export async function listRepairOrders(params: RepairOrderListParams, signal?: A
   const result = await fetchApi<WorkflowPage<WorkflowOrder> & { counts?: Record<string, number> | unknown[]; progress?: RepairProgressSummary; delivery?: Record<DeliveryState, number>; billing?: BillingSummary }>(`/repair-orders?${query}`, { signal });
   // PHP trả mảng rỗng `[]` khi không có phiếu nào → chuẩn hoá thành object.
   return { ...result, counts: Array.isArray(result.counts) ? {} : (result.counts ?? {}) };
+}
+
+export async function listPickupAppointments(params: { page?: number; search?: string; perPage?: number }, signal?: AbortSignal): Promise<WorkflowPage<WorkflowOrder>> {
+  const query = new URLSearchParams({ page: String(params.page ?? 1), per_page: String(params.perPage ?? 10) });
+  if (params.search?.trim()) query.set("search", params.search.trim());
+  return fetchApi<WorkflowPage<WorkflowOrder>>(`/advisor/pickup-appointments?${query}`, { signal });
+}
+
+export async function savePickupSchedule(id: number, pickup_scheduled_date: string, pickup_scheduled_time: string) {
+  return fetchApi<Pick<WorkflowOrder, "pickup_scheduled_date" | "pickup_scheduled_time" | "pickup_email_sent_at">>(`/repair-orders/${id}/pickup-schedule`, {
+    method: "PUT",
+    body: JSON.stringify({ pickup_scheduled_date, pickup_scheduled_time }),
+  });
+}
+
+export async function deletePickupSchedule(id: number) {
+  return fetchApi<{ message: string }>(`/repair-orders/${id}/pickup-schedule`, { method: "DELETE" });
+}
+
+export async function sendPickupReadyEmail(id: number) {
+  return fetchApi<{ message: string; pickup_email_sent_at: string }>(`/repair-orders/${id}/pickup-email`, { method: "POST" });
 }
 
 /** Một dòng ở trang "Biên bản giao nhận": biên bản + phiếu, khách, xe, người lập. */

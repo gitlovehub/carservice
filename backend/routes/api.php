@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\AdminVoucherController;
 use App\Http\Controllers\Api\AdminWorkforceHistoryController;
 use App\Http\Controllers\Api\AdvisorAppointmentController;
 use App\Http\Controllers\Api\AdvisorDashboardController;
+use App\Http\Controllers\Api\AdvisorPickupAppointmentController;
 use App\Http\Controllers\Api\AdvisorReviewController;
 use App\Http\Controllers\Api\AdvisorVoucherController;
 use App\Http\Controllers\Api\AppointmentController;
@@ -543,6 +544,14 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::middleware('role:'.Account::ROLE_ADVISOR)->group(function (): void {
 
         Route::get('advisor/vouchers', [AdvisorVoucherController::class, 'index']);
+        Route::get('advisor/pickup-appointments', [AdvisorPickupAppointmentController::class, 'index']);
+        Route::put('repair-orders/{repairOrder}/pickup-schedule', [AdvisorPickupAppointmentController::class, 'updateSchedule'])
+            ->whereNumber('repairOrder');
+        Route::delete('repair-orders/{repairOrder}/pickup-schedule', [AdvisorPickupAppointmentController::class, 'deleteSchedule'])
+            ->whereNumber('repairOrder');
+        Route::post('repair-orders/{repairOrder}/pickup-email', [AdvisorPickupAppointmentController::class, 'sendReadyEmail'])
+            ->whereNumber('repairOrder')
+            ->middleware('throttle:10,1');
 
         /*
         |--------------------------------------------------------------------------

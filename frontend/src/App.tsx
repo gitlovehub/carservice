@@ -45,6 +45,7 @@ import AdvisorRepairProgress from "./pages/advisor/AdvisorRepairProgress";
 import AdvisorParts from "./pages/advisor/AdvisorParts";
 import AdvisorDelivery from "./pages/advisor/AdvisorDelivery";
 import AdvisorHandovers from "./pages/advisor/AdvisorHandovers";
+import AdvisorPickupAppointments from "./pages/advisor/AdvisorPickupAppointments";
 import AdvisorBilling from "./pages/advisor/AdvisorBilling";
 import AdvisorCreateBooking from "./pages/advisor/CreateBooking";
 import AdvisorDashboard from "./pages/advisor/AdvisorDashboard";
@@ -171,6 +172,7 @@ function App() {
       <Route path="parts" element={<AdvisorParts/>}/>
       <Route path="delivery" element={<AdvisorDelivery/>}/>
       <Route path="handovers" element={<AdvisorHandovers/>}/>
+      <Route path="pickup-appointments" element={<AdvisorPickupAppointments/>}/>
       <Route path="quotation" element={<Navigate to="/advisor/quotations" replace/>}/>
       <Route path="payments" element={<AdvisorBilling/>}/>
       <Route path="profile" element={<AdminProfile area="advisor"/>}/>

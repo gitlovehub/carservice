@@ -167,7 +167,7 @@ class RepairOrderController extends Controller
             'check' => fn (Builder $q) => $q->where('status', RepairOrder::COMPLETED)->whereNull('quality_checked_at'),
             'payment' => fn (Builder $q) => $checked($q)->whereDoesntHave('invoice', fn ($i) => $i->where('status', Invoice::PAID)),
             'checkout' => fn (Builder $q) => $paid($checked($q))->where('requires_check_in', true)->whereDoesntHave('handovers', $checkOut),
-            'ready' => fn (Builder $q) => $paid($checked($q))->where(fn ($w) => $w->where('requires_check_in', false)->orWhereHas('handovers', $checkOut)),
+            'ready' => fn (Builder $q) => $q->readyForPickup(),
             'handed_today' => fn (Builder $q) => $q->where('status', RepairOrder::HANDED_OVER)
                 ->whereHas('statusHistory', fn ($h) => $h->where('status', RepairOrder::HANDED_OVER)->whereBetween('created_at', GarageDay::bounds(GarageDay::today()))),
             'late' => fn (Builder $q) => $q->where('status', RepairOrder::COMPLETED)->whereNotNull('estimated_ready_at')->where('estimated_ready_at', '<', now()),
