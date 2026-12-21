@@ -1,9 +1,5 @@
-<<<<<<< HEAD
-import { fetchApi } from "./api";
 import type { VoucherSnapshot } from "./voucherService";
-=======
 import { fetchApi, newIdempotencyKey } from "./api";
->>>>>>> main
 import { statusLabels } from "../config/status";
 
 /* ---------- Kiểu dữ liệu theo API_Documentation & backend thực tế ---------- */
