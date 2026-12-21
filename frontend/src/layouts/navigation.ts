@@ -34,6 +34,7 @@ export const shellNavigation: Record<ShellArea, ShellNavItem[]> = {
     { label: "Tiến độ sửa chữa", path: "/advisor/repair-progress", icon: "wrench", group: "Quản lý sửa chữa" },
     { label: "Phụ tùng chờ xử lý", path: "/advisor/parts", icon: "box", group: "Quản lý sửa chữa" },
     { label: "Kiểm tra & bàn giao", path: "/advisor/delivery", icon: "users", group: "Thanh toán & bàn giao" },
+    { label: "Lịch hẹn trả xe", path: "/advisor/pickup-appointments", icon: "calendar", group: "Thanh toán & bàn giao" },
     { label: "Thanh toán", path: "/advisor/payments", icon: "dollar", group: "Thanh toán & bàn giao" },
     { label: "Khách hàng", path: "/advisor/customers", icon: "users", group: "Khách hàng" },
     { label: "Xe của khách hàng", path: "/advisor/customer-cars", icon: "car", group: "Khách hàng" },
