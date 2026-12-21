@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -15,6 +16,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
     'booked_vehicle_id', 'vehicle_change_reason', 'source', 'requires_check_in',
     'flow_type', 'estimated_ready_at',
     'quality_check', 'quality_checked_at', 'quality_checked_by',
+    'pickup_scheduled_date', 'pickup_scheduled_time', 'pickup_email_sent_at',
 ])]
 class RepairOrder extends Model
 {
@@ -76,7 +78,20 @@ class RepairOrder extends Model
             'estimated_ready_at' => 'datetime',
             'quality_check' => 'array',
             'quality_checked_at' => 'datetime',
+            'pickup_scheduled_date' => 'date:Y-m-d',
+            'pickup_email_sent_at' => 'datetime',
         ];
+    }
+
+    public function scopeReadyForPickup(Builder $query): Builder
+    {
+        return $query->where('status', self::COMPLETED)
+            ->whereNotNull('quality_checked_at')
+            ->whereHas('invoice', fn (Builder $invoice) => $invoice->where('status', Invoice::PAID))
+            ->where(fn (Builder $ready) => $ready->where('requires_check_in', false)
+                ->orWhereHas('handovers', fn (Builder $handover) => $handover
+                    ->where('type', VehicleHandover::TYPE_CHECK_OUT)
+                    ->where('status', VehicleHandover::STATUS_CONFIRMED)));
     }
 
     public function bookedVehicle(): BelongsTo
